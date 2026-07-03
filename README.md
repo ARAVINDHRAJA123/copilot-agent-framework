@@ -43,9 +43,14 @@ The 11 core files above are a **build-and-ship pipeline**. These 6 extra templat
 
 Adding any new role = clone the closest template, register it in the Orchestrator's managed list (if it's part of a flow), fill the placeholders, and it inherits the contract.
 
-## Worked example
+## Worked examples
 
-`examples/config-generator/` is this template fully adapted for one concrete scenario — an agent pipeline that generates Google Cloud Run service configs, reviews them, and hands off to a human for deployment. Every placeholder is filled in; use it as a reference for what "adapt the template" looks like end to end.
+Two fully adapted copies of this template, on deliberately different platforms — use them as a reference for what "adapt the template" looks like end to end:
+
+- `examples/config-generator/` — generates Google Cloud Run service configs via `gcloud ... --format=export`
+- `examples/k8s-manifest-generator/` — generates Kubernetes Deployment/Service manifests via `kubectl diff --dry-run=server`
+
+Both fill in every placeholder and follow the same delivery-first chain, ending in a human-apply gate before anything reaches prod.
 
 ## How to adapt (find-and-replace the placeholders)
 | Placeholder | Replace with |
