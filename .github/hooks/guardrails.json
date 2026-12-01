@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "python3 .github/hooks/scripts/guardrail_check.py",
+        "windows": "python .github\\hooks\\scripts\\guardrail_check.py",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "command": "python3 .github/hooks/scripts/guardrail_check.py",
+        "windows": "python .github\\hooks\\scripts\\guardrail_check.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

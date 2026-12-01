@@ -29,8 +29,12 @@ A developer asks the Orchestrator to generate a Cloud Run service config for a n
 | `{{PLATFORM}}` | Google Cloud Run |
 | `{{ENVIRONMENTS}}` | `dev, staging` |
 | `{{PROD_ENV}}` | `prod` |
-| `{{GENERATION_METHOD}}` | `gcloud run services describe --format=export` (dry-run export, never hand-authored) |
+| `{{GENERATION_METHOD}}` | `gcloud run services describe --format=export` |
 | `{{LIVE_MODE}}` / `{{OFFLINE_MODE}}` | `live` / `offline` |
+| `{{STANDALONE_TRIGGER}}` | `one-off quota/limits lookup for a Cloud Run service` |
+| `{{STANDALONE_AUTH}}` | `GCP_QUOTA_API_TOKEN env var` |
+
+See [framework.config.json](framework.config.json) for the config used to generate `.github/` and `AGENTS.md` via `scripts/init_framework.py`.
 
 The standalone tool in this example handles a one-off quota/limits lookup — a task with its own auth (`GCP_QUOTA_API_TOKEN`) that's unrelated to the config-generation pipeline, demonstrating the isolation pattern.
 

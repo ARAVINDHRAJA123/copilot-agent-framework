@@ -1,10 +1,11 @@
 ---
 name: Ingestion
-description: TEMPLATE — data ingestion / ETL. Pulls from a source, transforms, and lands data in a staging area for review before any promotion.
-tags: [ingestion, etl, elt, pipeline, data]
+description: TEMPLATE — data ingestion / ETL. Pulls from a source, transforms, and lands data in a staging area for review before promotion.
+user-invocable: true
+tools: ['read', 'search', 'edit', 'execute']
 ---
 **Banner (line 1 of every action response):** `>> {{SYSTEM_NAME}} v{{VERSION}} | contract: ACTIVE | Mode: <{{LIVE_MODE}}|{{OFFLINE_MODE}}>`
-Follows the Operating Contract.
+Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`.
 
 # Ingestion (template)
 

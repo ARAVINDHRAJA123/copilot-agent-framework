@@ -27,8 +27,12 @@ A developer asks the Orchestrator to generate the manifest for a new Deployment.
 | `{{PLATFORM}}` | Kubernetes (GKE) |
 | `{{ENVIRONMENTS}}` | `dev, staging` |
 | `{{PROD_ENV}}` | `prod` |
-| `{{GENERATION_METHOD}}` | `kubectl diff --dry-run=server -f` (server-side dry run against the live cluster, never hand-authored) |
+| `{{GENERATION_METHOD}}` | `kubectl diff --dry-run=server -f` |
 | `{{LIVE_MODE}}` / `{{OFFLINE_MODE}}` | `live` / `offline` |
+| `{{STANDALONE_TRIGGER}}` | `one-off current pod resource usage/limits lookup` |
+| `{{STANDALONE_AUTH}}` | `K8S_METRICS_API_TOKEN env var` |
+
+See [framework.config.json](framework.config.json) for the config used to generate `.github/` and `AGENTS.md` via `scripts/init_framework.py`.
 
 The standalone tool in this example handles a one-off pod resource usage/limits lookup — a task with its own auth (`K8S_METRICS_API_TOKEN`) that's unrelated to the manifest-generation pipeline, demonstrating the isolation pattern once more with a different credential shape.
 

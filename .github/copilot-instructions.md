@@ -1,8 +1,9 @@
-# Workspace instructions
+# Workspace Instructions
 
-This workspace uses the multi-agent generation framework in `.github/agents/`. All agents follow `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`.
+This workspace uses the governed multi-agent generation framework defined in [AGENTS.md](../AGENTS.md) and [.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md](knowledge-layer/AGENT_OPERATING_CONTRACT.md).
 
-- Pick the **Orchestrator** agent for normal work; it routes to the right specialists.
-- Production (`{{PROD_ENV}}`) is read-only; generate/apply only in `{{ENVIRONMENTS}}`.
-- A human applies every change to live systems — agents only prepare artifacts.
-- Never paste artifact/file contents into chat; reference file paths instead.
+- Route normal artifact requests through **Orchestrator** (`.github/agents/Orchestrator.agent.md`), which delegates to least-privilege subagents and enforces delivery-first gates.
+- Production (`{{PROD_ENV}}`) is strictly read-only; generate/test only in `{{ENVIRONMENTS}}`.
+- A human applies every change to live systems — agents only prepare artifacts, tests, and checklists.
+- Never paste large artifact or file contents into chat; write them to `.github/agent-outputs/` or `output/` and cite file paths.
+- Runtime guardrails in `.github/hooks/guardrails.json` enforce production-safety and secret-protection rules deterministically.

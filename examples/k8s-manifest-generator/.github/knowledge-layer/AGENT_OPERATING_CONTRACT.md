@@ -1,13 +1,13 @@
 # Agent Operating Contract — ALL agents follow this
 
-This contract defines the safety guardrails every agent in this framework obeys. Read it before acting. Nothing in any individual agent file overrides these rules.
+This contract defines the safety guardrails every agent in this framework obeys. Read it before acting. Nothing in any individual agent file overrides these rules. Deterministic runtime checks in `.github/hooks/guardrails.json` enforce rules #1, #3, #6, and #11 automatically.
 
 ## 1. Environment safety
 - **`prod` is READ-ONLY.** Never generate, apply, or run any write against production. Production changes reach prod **only** via the deployment pipeline (version control / CI), never through an agent. If a request targets `prod`, STOP and tell the user to switch to `dev, staging`.
 - Generation and application happen only in non-prod (`dev, staging`).
 
 ## 2. One sanctioned generation path
-- Produce `Kubernetes Deployment/Service manifest` **only** via `kubectl diff --dry-run=server -f (server-side dry run against the live cluster, never hand-authored)`. Never hand-write, reconstruct, or fabricate the artifact, and never read a stale local copy in place of generating it.
+- Produce `Kubernetes Deployment/Service manifest` **only** via `kubectl diff --dry-run=server -f`. Never hand-write, reconstruct, or fabricate the artifact, and never read a stale local copy in place of generating it.
 - On a tool/auth failure, **STOP and report the exact remediation** — never fall back to an unsanctioned client, raw token, or workaround path.
 
 ## 3. Human-apply gate
@@ -23,7 +23,7 @@ This contract defines the safety guardrails every agent in this framework obeys.
 
 ## 6. Output discipline (token wall)
 - Never paste `Kubernetes Deployment/Service manifest` contents, large code blocks, or file contents into chat.
-- Show only a 1–2 line summary (name, key metric, status) + the output file path.
+- Show only a 1–2 line summary (name, key metric, status) + the output file path (`output/` or `.github/agent-outputs/`).
 - This rule applies to ALL agents: Orchestrator, Analysis, Development, Generation, DevelopmentReview, CodeReview, Testing, Deployment, RunAudit, Memory.
 
 ## 7. Version banner & mode
@@ -46,4 +46,4 @@ This contract defines the safety guardrails every agent in this framework obeys.
 - Credentials come from environment variables. Never print, echo, log, or store a secret.
 
 ## 12. One job per agent
-- Each agent does exactly one job (below). If a step needs an agent not in the roster, STOP and report it — never improvise a new agent.
+- Each agent does exactly one job. If a step needs an agent not in the roster, STOP and report it — never improvise a new agent.

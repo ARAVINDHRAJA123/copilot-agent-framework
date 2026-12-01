@@ -1,78 +1,136 @@
-# Multi-Agent Generation Framework — Template
+# Multi-Agent Generation Framework — Template (v2.0)
 
-A reusable, **project-agnostic** template for an agent team (in VS Code GitHub Copilot Chat, or any agent runner that reads `.agent.md` files) that **generates an artifact, reviews it, tests it, and prepares deployment — while a human applies every change.** Adapt the placeholders to your platform and workflow.
+[![CI](https://github.com/ARAVINDHRAJA123/copilot-agent-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/ARAVINDHRAJA123/copilot-agent-framework/actions/workflows/ci.yml)
 
-## What you get
-- A **pipeline** of specialist agents (generate → quick review → deliver → conformance → test → human apply → deploy → audit), coordinated by an Orchestrator.
-- A **standalone tool agent** pattern (isolated from the pipeline, own version/auth).
-- A central **Operating Contract** of safety guardrails every agent obeys.
+A reusable, **project-agnostic** multi-agent governance framework for **VS Code GitHub Copilot Chat, GitHub Copilot CLI, GitHub Copilot coding agent, and `AGENTS.md`-compatible runners**. It **generates an artifact via one sanctioned path, reviews it, tests it, and prepares deployment — while a human applies every live change** and **deterministic runtime hooks** enforce safety outside the LLM prompt.
+
+---
+
+## What's inside
+
+- **Cross-harness entry points:** `AGENTS.md` (universal) + `.github/copilot-instructions.md` + path-scoped `.github/instructions/*.instructions.md` (`applyTo:` globs).
+- **Least-privilege custom agents (`.github/agents/*.agent.md`):**
+  - `Orchestrator` (`user-invocable: true`, `tools: ['read', 'search', 'agent']`, closed `agents:` allowlist, native `handoffs`).
+  - 9 internal pipeline subagents (`user-invocable: false` so your agent picker stays uncluttered): `Analysis`, `Development`, `Generation`, `CodeReview`, `DevelopmentReview`, `Testing`, `Deployment`, `RunAudit`, `Memory`.
+  - Isolated `StandaloneTool` (`user-invocable: true`, independent banner/auth) + 6 optional role archetypes.
+- **Deterministic runtime guardrails (`.github/hooks/`):** `PreToolUse` and `PostToolUse` hooks (`guardrail_check.py`) that fail closed (exit `2` + JSON `deny`) on production mutations, live apply commands (`kubectl apply`, `gcloud run deploy/replace`, `terraform apply`), force-pushes, or `.env`/key file reads — rather than relying on prompt rules alone.
+- **On-demand Agent Skills (`.github/skills/*/SKILL.md`):** `agentskills.io`-compliant progressive-disclosure playbooks (`adapt-framework`, `human-apply-gate`, `run-audit-rubric`).
+- **Scaffolder, validator & CI:** Zero-dependency Python tooling (`scripts/init_framework.py`, `scripts/validate_framework.py`, `tests/test_framework.py`) + `.github/workflows/copilot-setup-steps.yml` and `.github/workflows/ci.yml`.
+
+---
 
 ## Folder layout
+
+```text
+.
+├── AGENTS.md                                  # Universal cross-harness agent instructions
+├── .github/
+│   ├── copilot-instructions.md                # Workspace-wide Copilot instructions
+│   ├── instructions/                          # Path-scoped rules (`applyTo:` globs)
+│   │   ├── agent-definitions.instructions.md
+│   │   ├── agent-outputs.instructions.md
+│   │   └── skills.instructions.md
+│   ├── agents/                                # 11 core pipeline/standalone + 6 optional archetypes
+│   ├── skills/                                # On-demand SKILL.md playbooks (agentskills.io)
+│   │   ├── adapt-framework/SKILL.md
+│   │   ├── human-apply-gate/SKILL.md
+│   │   └── run-audit-rubric/SKILL.md
+│   ├── hooks/                                 # Deterministic runtime safety hooks
+│   │   ├── guardrails.json
+│   │   ├── policy.json
+│   │   └── scripts/guardrail_check.py
+│   ├── knowledge-layer/
+│   │   └── AGENT_OPERATING_CONTRACT.md        # Single source of truth (12 rules)
+│   ├── workflows/
+│   │   ├── ci.yml                             # Validates template + worked examples + hook tests
+│   │   └── copilot-setup-steps.yml            # GitHub Copilot coding agent environment setup
+│   ├── agent-outputs/                         # Gitignored per-run reports (01..05)
+│   └── agent-memory/                          # Gitignored cross-session cache/run log
+├── scripts/
+│   ├── init_framework.py                      # Adapts placeholders & copies selected agents/skills
+│   └── validate_framework.py                  # Audits schemas, tools, cross-refs, and placeholders
+├── tests/
+│   └── test_framework.py                      # Unittest suite for validator, scaffolder & hooks
+├── examples/
+│   ├── config-generator/                      # Worked example: Google Cloud Run service YAML
+│   └── k8s-manifest-generator/                # Worked example: GKE Kubernetes Deployment/Service
+└── output/                                    # Gitignored generated artifacts + run-summaries/
 ```
-.github/
-├── copilot-instructions.md                 # workspace-wide instructions (optional)
-├── agents/
-│   ├── Orchestrator.agent.md               # routes + enforces gates
-│   ├── Analysis.agent.md                   # scope / impact discovery
-│   ├── Development.agent.md                # implementation plan
-│   ├── Generation.agent.md                 # produces the artifact (the only generator)
-│   ├── DevelopmentReview.agent.md          # conformance: exactly what was asked?
-│   ├── CodeReview.agent.md                 # quick correctness + safety gate
-│   ├── Testing.agent.md                    # builds tests / acceptance checks
-│   ├── Deployment.agent.md                 # apply checklist + rollback (human applies)
-│   ├── RunAudit.agent.md                   # whole-run QA
-│   ├── Memory.agent.md                     # cross-session cache + run log
-│   └── StandaloneTool.agent.md             # isolated utility agent (own version/auth)
-├── knowledge-layer/
-│   └── AGENT_OPERATING_CONTRACT.md         # the guardrails — read first
-└── agent-outputs/                          # per-run inter-agent outputs (created at runtime)
-output/                                     # produced artifacts (created at runtime)
-```
 
-## Optional role archetypes (pick the ones that fit)
-The 11 core files above are a **build-and-ship pipeline**. These 6 extra templates cover other shapes of work — clone the ones you need, delete the rest. All are generic and contract-compliant.
+---
 
-| Template | Use it for |
-|---|---|
-| `Research.agent.md` | Open-ended research / RAG — retrieve from sanctioned sources, synthesize an evidence-backed brief (read-only, cite-or-omit) |
-| `Conversational.agent.md` | Q&A / support — answer from an approved knowledge base; escalate instead of guessing; no live actions without the human gate |
-| `Ingestion.agent.md` | Data ingestion / ETL — extract + transform + land in staging; validate before load; promotion to prod is human-gated |
-| `Monitoring.agent.md` | Monitoring / watchdog / alerting — recurring read-only checks that raise alerts + recommended actions; never auto-remediates |
-| `Triage.agent.md` | Intake / triage / classification — label against a fixed taxonomy and route; low-confidence → human review |
-| `Reporting.agent.md` | Reporting / summarization / docs — turn run outputs or retrieved data into a report; summarize only what's in the sources |
+## Least-privilege agent roster
 
-Adding any new role = clone the closest template, register it in the Orchestrator's managed list (if it's part of a flow), fill the placeholders, and it inherits the contract.
+| Agent | `user-invocable` | Allowed `tools` | Role |
+|---|---|---|---|
+| `Orchestrator` | `true` | `read`, `search`, `agent` | Routes requests to `agents:` allowlist; enforces delivery-first gates |
+| `Analysis` | `false` | `read`, `search`, `edit`, `execute` | Read-only scope/impact discovery (`01-analysis-report.md`) |
+| `Development` | `false` | `read`, `search`, `edit` | Implementation plan (`02-development-changes.md`) |
+| `Generation` | `false` | `read`, `search`, `edit`, `execute` | **Only** generator via `{{GENERATION_METHOD}}` (`output/`) + handoff to `CodeReview` |
+| `CodeReview` | `false` | `read`, `search`, `edit` | Fast pre-delivery CRITICAL safety & correctness check (`03-code-review-feedback.md`) |
+| `DevelopmentReview` | `false` | `read`, `search`, `edit` | Post-delivery conformance gate (`02b-development-review.md`) |
+| `Testing` | `false` | `read`, `search`, `edit`, `execute` | Acceptance checks & dry-run verification (`04-testing-strategy.md`) |
+| `Deployment` | `false` | `read`, `search`, `edit` | Apply checklist + rollback (`05-deployment.md`) + human-confirmed handoff to `RunAudit` |
+| `RunAudit` | `false` | `read`, `search`, `edit` | Whole-run evidence QA (`output/run-summaries/run_audit_<ts>.md`) |
+| `Memory` | `false` | `read`, `search`, `edit` | Lightweight `.github/agent-memory/` registry + NDJSON run log |
+| `StandaloneTool` | `true` | `read`, `search`, `edit`, `execute` | Isolated utility script runner (own version banner & env-var auth) |
+
+**Optional archetypes (`user-invocable: true`):** `Research` (`read`, `search`, `edit`), `Conversational` (`read`, `search`), `Ingestion` (`read`, `search`, `edit`, `execute`), `Monitoring` (`read`, `search`, `edit`, `execute`), `Triage` (`read`, `search`, `edit`), `Reporting` (`read`, `search`, `edit`).
+
+---
+
+## Quick start: adapt to your project in one command
+
+1. Create a `framework.config.json` (see [examples/config-generator/framework.config.json](examples/config-generator/framework.config.json)) and run:
+   ```bash
+   python3 scripts/init_framework.py \
+     --config examples/config-generator/framework.config.json \
+     --dest /path/to/your-repo
+   ```
+2. Or validate an existing adapted repo at any time:
+   ```bash
+   python3 scripts/validate_framework.py /path/to/your-repo
+   ```
+3. Run the full framework test suite:
+   ```bash
+   python3 -m unittest discover -s tests -v
+   ```
+
+### Placeholder reference
+| Placeholder | Used by | Example |
+|---|---|---|
+| `{{SYSTEM_NAME}}` | Core pipeline | `CloudRunConfigGen` |
+| `{{VERSION}}` | Core pipeline | `1.0` |
+| `{{ARTIFACT}}` | Core pipeline | `Cloud Run service YAML` |
+| `{{PLATFORM}}` | Core pipeline | `Google Cloud Run` |
+| `{{ENVIRONMENTS}}` | Core pipeline | `dev, staging` |
+| `{{PROD_ENV}}` | Core pipeline + hook policy | `prod` |
+| `{{GENERATION_METHOD}}` | `Generation` + Contract | `gcloud run services describe --format=export` |
+| `{{LIVE_MODE}}` / `{{OFFLINE_MODE}}` | All agents | `live` / `offline` |
+| `{{STANDALONE_TRIGGER}}` | `Orchestrator` + `StandaloneTool` | `one-off quota/limits lookup` |
+| `{{STANDALONE_AUTH}}` | `StandaloneTool` | `GCP_QUOTA_API_TOKEN env var` |
+| Optional archetype tokens | Keep only archetypes you use | `{{SOURCES}}`, `{{KNOWLEDGE_BASE}}`, `{{SOURCE}}`, `{{STAGING}}`, `{{TARGET}}`, `{{CHECKS}}`, `{{TAXONOMY}}`, `{{ROUTES}}`, `{{REPORT_TYPE}}` |
+
+---
 
 ## Worked examples
 
-Two fully adapted copies of this template, on deliberately different platforms — use them as a reference for what "adapt the template" looks like end to end:
+Both worked examples are generated and CI-validated from `framework.config.json` with zero unresolved placeholders:
+- **[examples/config-generator/](examples/config-generator/)** — Google Cloud Run service YAML configs (`gcloud run services describe --format=export`).
+- **[examples/k8s-manifest-generator/](examples/k8s-manifest-generator/)** — GKE Kubernetes Deployment/Service manifests (`kubectl diff --dry-run=server -f`).
 
-- `examples/config-generator/` — generates Google Cloud Run service configs via `gcloud ... --format=export`
-- `examples/k8s-manifest-generator/` — generates Kubernetes Deployment/Service manifests via `kubectl diff --dry-run=server`
+---
 
-Both fill in every placeholder and follow the same delivery-first chain, ending in a human-apply gate before anything reaches prod.
+## Non-negotiable guardrails (enforced by contract + runtime hooks)
 
-## How to adapt (find-and-replace the placeholders)
-| Placeholder | Replace with |
-|---|---|
-| `{{SYSTEM_NAME}}` | your system's short name (used in the version banner) |
-| `{{VERSION}}` | your version, e.g. `1.0` |
-| `{{ARTIFACT}}` | what you generate (e.g. "view DDL", "config", "IaC plan") |
-| `{{PLATFORM}}` | your target platform (e.g. a data warehouse, a cloud API) |
-| `{{ENVIRONMENTS}}` | your non-prod tiers (e.g. `dev, test`) |
-| `{{PROD_ENV}}` | your production environment identifier |
-| `{{GENERATION_METHOD}}` | the ONE sanctioned way to produce the artifact (e.g. a stored procedure, a dry-run/plan command) |
-| `{{LIVE_MODE}}` / `{{OFFLINE_MODE}}` | your two execution modes (e.g. `live` / `offline`) |
+1. **Production is read-only to agents** (`PreToolUse` hook + Contract #1).
+2. **Human-apply gate** — agents prepare artifacts, checklists, and rollback notes; `PreToolUse` blocks live apply commands (`gcloud run deploy/replace`, `kubectl apply`, `terraform apply`); humans apply and confirm (#3).
+3. **One sanctioned generation path** — produce `{{ARTIFACT}}` only via `{{GENERATION_METHOD}}` (#2).
+4. **No hallucination** — missing input/resource/credential → `Not found: <name>` and STOP (#4).
+5. **Source of truth = version control** (#5).
+6. **Output discipline** — 1–2 line summary + file path under `output/` or `.github/agent-outputs/` (#6).
+7. **Version banner + mode on line 1** of every action response (#7).
+8. **Delivery-first, separated review** across `CodeReview`, `DevelopmentReview`, and `RunAudit` (#8, #9).
+9. **Secrets via environment variables** — `PreToolUse` blocks reading `.env`, `*.pem`, `*.key`, `token.json`, `client_secret.json`, or echoing secret env vars (#11).
 
-## Non-negotiable guardrails (preserved in every template — do not weaken)
-1. **Production is read-only to agents.** Agents never generate or apply to `{{PROD_ENV}}`; prod changes reach production only via your deployment pipeline (version control), never through an agent.
-2. **Human-apply gate.** Agents prepare artifacts and checklists; a human applies changes to live systems and confirms. Agents never apply autonomously.
-3. **One sanctioned generation path.** Produce `{{ARTIFACT}}` only via `{{GENERATION_METHOD}}` — never hand-fabricate it, never switch tools to work around a failure.
-4. **No hallucination.** Missing file/credential/resource → reply `Not found: <name>` and STOP. Never invent values, paths, or results.
-5. **Source of truth = version control.** Whatever is committed is authoritative.
-6. **Output discipline.** Never paste large artifact contents into chat; give a 1–2 line summary + the file path.
-7. **Version banner + mode on line 1** of every action response.
-8. **Delivery-first, separated review.** Deliver the requested artifact after a quick critical review; run conformance/tests/audit after; nothing is applied until validation is clean. Review work is split across agents (no single end-of-run reviewer).
-9. **Secrets via environment variables** — never printed, echoed, or stored.
-
-See `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md` for the full contract.
+See [.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md](.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md) for all 12 rules.

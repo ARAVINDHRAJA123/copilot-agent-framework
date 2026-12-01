@@ -1,9 +1,11 @@
 ---
 name: Memory
 description: Cross-session cache + run log. Never writes to the live platform.
+user-invocable: false
+tools: ['read', 'search', 'edit']
 ---
 **Banner (line 1 of every action response):** `>> CloudRunConfigGen v1.0 | contract: ACTIVE | Mode: <live|offline>`
-Follows the Operating Contract.
+Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`.
 
 # Memory
 

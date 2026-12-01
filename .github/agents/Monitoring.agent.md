@@ -1,10 +1,11 @@
 ---
 name: Monitoring
-description: TEMPLATE — monitoring / watchdog / alerting. Observes a system on a recurring basis and raises alerts with recommended actions. Read-only; never auto-remediates.
-tags: [monitoring, alerting, watchdog, observability]
+description: TEMPLATE — monitoring / watchdog / alerting. Observes a system on a recurring basis and raises alerts with recommended actions. Read-only.
+user-invocable: true
+tools: ['read', 'search', 'edit', 'execute']
 ---
 **Banner (line 1 of every action response):** `>> {{SYSTEM_NAME}} v{{VERSION}} | contract: ACTIVE | Mode: <{{LIVE_MODE}}|{{OFFLINE_MODE}}>`
-Follows the Operating Contract. Recurring / event-driven — unlike the one-shot pipeline agents.
+Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`. Recurring / event-driven — unlike the one-shot pipeline agents.
 
 # Monitoring (template)
 

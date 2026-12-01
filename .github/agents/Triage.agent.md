@@ -1,10 +1,11 @@
 ---
 name: Triage
 description: TEMPLATE — intake / triage / classification. Labels an incoming item against a defined taxonomy and routes it to the right owner/queue.
-tags: [triage, intake, classification, routing]
+user-invocable: true
+tools: ['read', 'search', 'edit']
 ---
 **Banner (line 1 of every action response):** `>> {{SYSTEM_NAME}} v{{VERSION}} | contract: ACTIVE | Mode: <{{LIVE_MODE}}|{{OFFLINE_MODE}}>`
-Follows the Operating Contract.
+Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`.
 
 # Triage (template)
 

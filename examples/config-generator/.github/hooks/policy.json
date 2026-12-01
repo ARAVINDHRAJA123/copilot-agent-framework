@@ -1,0 +1,13 @@
+{
+  "system_name": "CloudRunConfigGen",
+  "prod_identifiers": [
+    "prod",
+    "production"
+  ],
+  "protected_secret_files": [
+    ".env",
+    "token.json",
+    "client_secret.json",
+    "credentials.json"
+  ]
+}

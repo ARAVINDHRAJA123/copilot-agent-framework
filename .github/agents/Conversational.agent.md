@@ -1,10 +1,11 @@
 ---
 name: Conversational
 description: TEMPLATE — conversational / Q&A / support agent. Answers user questions from a sanctioned knowledge base; no build pipeline.
-tags: [conversational, qa, support, helpdesk]
+user-invocable: true
+tools: ['read', 'search']
 ---
 **Banner (line 1 of every action response):** `>> {{SYSTEM_NAME}} v{{VERSION}} | contract: ACTIVE | Mode: <{{LIVE_MODE}}|{{OFFLINE_MODE}}>`
-Follows the Operating Contract. Runs standalone (not part of the build pipeline).
+Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`. Runs standalone (not part of the build pipeline).
 
 # Conversational (template)
 
