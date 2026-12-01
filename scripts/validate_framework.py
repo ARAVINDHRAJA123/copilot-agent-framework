@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Validate copilot-agent-framework structure, schemas, guardrails, and examples.
+"""Validate copilot-agent-framework structure, schemas, guardrails, and multi-IDE targets.
 
 Zero external dependencies (Python 3 stdlib only). Works on both the root template
-(`mode="template"`) and adapted repositories / worked examples (`mode="adapted"`).
+(`is_template=True`) and adapted repositories / worked examples (`is_template=False`)
+across Copilot (`.github/`), Claude Code (`CLAUDE.md` + `.claude/`), Cursor (`.cursor/`),
+and OpenAI Codex (`AGENTS.md` + `.agents/skills/`).
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+
+SUPPORTED_TARGETS = ("copilot", "claude", "cursor", "codex")
 
 ALLOWED_AGENT_KEYS = {
     "name",
@@ -27,6 +31,36 @@ ALLOWED_AGENT_KEYS = {
     "target",
     "mcp-servers",
     "hooks",
+}
+
+ALLOWED_CLAUDE_AGENT_KEYS = {
+    "name",
+    "description",
+    "tools",
+    "disallowedTools",
+    "model",
+    "permissionMode",
+    "maxTurns",
+    "autoCompactWindow",
+    "skills",
+    "mcpServers",
+    "hooks",
+    "memory",
+    "background",
+    "omitClaudeMd",
+    "effort",
+    "isolation",
+    "color",
+    "initialPrompt",
+    "experimental",
+}
+
+ALLOWED_CURSOR_AGENT_KEYS = {
+    "name",
+    "description",
+    "model",
+    "readonly",
+    "is_background",
 }
 
 ALLOWED_TOOLS = {
@@ -109,7 +143,7 @@ def parse_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str, Optiona
             i += 1
             continue
 
-        # Block list (either strings or dicts, e.g., handoffs / agents)
+        # Block list (either strings or dicts, e.g., handoffs / agents / paths / skills)
         items: List[Any] = []
         i += 1
         while i < len(fm_lines):
@@ -122,7 +156,7 @@ def parse_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str, Optiona
             stripped = sub.strip()
             if stripped.startswith("- "):
                 item_body = stripped[2:].strip()
-                if ":" in item_body:
+                if ":" in item_body and not (item_body.startswith('"') or item_body.startswith("'")):
                     obj: Dict[str, Any] = {}
                     k, v = item_body.split(":", 1)
                     obj[k.strip()] = parse_scalar(v)
@@ -148,15 +182,33 @@ def parse_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str, Optiona
     return data, body, None
 
 
-def validate_instance(root: Path, *, is_template: bool) -> List[str]:
-    errors: List[str] = []
-    label = str(root)
+def _validate_skills_dir(root: Path, skills_dir: Path, label: str, errors: List[str]) -> None:
+    if not skills_dir.is_dir():
+        errors.append(f"[{label}] Missing {skills_dir.relative_to(root)}/ directory")
+        return
+    skill_dirs = sorted(p for p in skills_dir.iterdir() if p.is_dir())
+    if not skill_dirs:
+        errors.append(f"[{label}] No skill folders found under {skills_dir.relative_to(root)}/")
+        return
+    for sdir in skill_dirs:
+        skill_md = sdir / "SKILL.md"
+        if not skill_md.is_file():
+            errors.append(f"[{label}] Skill folder {skill_md.parent.relative_to(root)} missing SKILL.md")
+            continue
+        fm, _, err = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+        if err:
+            errors.append(f"[{label}] {skill_md.relative_to(root)}: {err}")
+            continue
+        assert fm is not None
+        if fm.get("name") != sdir.name:
+            errors.append(f"[{label}] {skill_md.relative_to(root)}: name '{fm.get('name')}' != dir '{sdir.name}'")
+        if not fm.get("description"):
+            errors.append(f"[{label}] {skill_md.relative_to(root)}: missing description")
 
-    # 1. Core files
+
+def _validate_copilot_target(root: Path, label: str, errors: List[str]) -> None:
     for rel in (
-        "AGENTS.md",
         ".github/copilot-instructions.md",
-        ".github/knowledge-layer/AGENT_OPERATING_CONTRACT.md",
         ".github/hooks/guardrails.json",
         ".github/hooks/policy.json",
         ".github/hooks/scripts/guardrail_check.py",
@@ -164,14 +216,6 @@ def validate_instance(root: Path, *, is_template: bool) -> List[str]:
         if not (root / rel).exists():
             errors.append(f"[{label}] Missing required file: {rel}")
 
-    contract_path = root / ".github/knowledge-layer/AGENT_OPERATING_CONTRACT.md"
-    if contract_path.is_file():
-        contract_txt = contract_path.read_text(encoding="utf-8")
-        for heading in CONTRACT_HEADINGS:
-            if heading not in contract_txt:
-                errors.append(f"[{label}] Operating Contract missing guardrail section '{heading}'")
-
-    # 2. Hooks JSON validation
     hooks_json = root / ".github/hooks/guardrails.json"
     if hooks_json.is_file():
         try:
@@ -191,7 +235,6 @@ def validate_instance(root: Path, *, is_template: bool) -> List[str]:
         except ValueError as exc:
             errors.append(f"[{label}] Invalid JSON in .github/hooks/policy.json: {exc}")
 
-    # 3. Instructions validation
     instr_dir = root / ".github/instructions"
     if not instr_dir.is_dir():
         errors.append(f"[{label}] Missing .github/instructions/ directory")
@@ -203,32 +246,13 @@ def validate_instance(root: Path, *, is_template: bool) -> List[str]:
             elif not fm or not fm.get("applyTo"):
                 errors.append(f"[{label}] {ipath.relative_to(root)}: missing 'applyTo' property")
 
-    # 4. Skills validation
-    skills_dir = root / ".github/skills"
-    if not skills_dir.is_dir():
-        errors.append(f"[{label}] Missing .github/skills/ directory")
-    else:
-        for sdir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
-            skill_md = sdir / "SKILL.md"
-            if not skill_md.is_file():
-                errors.append(f"[{label}] Skill folder {sdir.name} missing SKILL.md")
-                continue
-            fm, _, err = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
-            if err:
-                errors.append(f"[{label}] {skill_md.relative_to(root)}: {err}")
-                continue
-            assert fm is not None
-            if fm.get("name") != sdir.name:
-                errors.append(f"[{label}] {skill_md.relative_to(root)}: name '{fm.get('name')}' != dir '{sdir.name}'")
-            if not fm.get("description"):
-                errors.append(f"[{label}] {skill_md.relative_to(root)}: missing description")
+    _validate_skills_dir(root, root / ".github/skills", label, errors)
 
-    # 5. Agents validation
     agents_dir = root / ".github/agents"
     agent_files = sorted(agents_dir.glob("*.agent.md")) if agents_dir.is_dir() else []
     if not agent_files:
         errors.append(f"[{label}] No .agent.md files found under .github/agents/")
-        return errors
+        return
 
     agents_by_name: Dict[str, Dict[str, Any]] = {}
     for apath in agent_files:
@@ -273,7 +297,6 @@ def validate_instance(root: Path, *, is_template: bool) -> List[str]:
         if isinstance(name, str):
             agents_by_name[name] = fm
 
-    # Cross-reference Orchestrator subagents & handoffs
     if "Orchestrator" not in agents_by_name:
         errors.append(f"[{label}] Missing required Orchestrator agent")
     else:
@@ -297,13 +320,215 @@ def validate_instance(root: Path, *, is_template: bool) -> List[str]:
             elif h["agent"] not in agents_by_name and h["agent"] != "agent":
                 errors.append(f"[{label}] {aname}: handoff target '{h['agent']}' not found")
 
-    # 6. Adapted-mode strict placeholder check (all agent, skill, instruction, hook, workflow, and AGENTS.md files)
+
+def _parse_tool_list(val: Any) -> List[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        return [x.strip() for x in val.split(",") if x.strip()]
+    return []
+
+
+def _validate_claude_target(root: Path, label: str, errors: List[str]) -> None:
+    for rel in (
+        "CLAUDE.md",
+        ".claude/settings.json",
+        ".claude/hooks/guardrail_check.py",
+        ".claude/hooks/policy.json",
+    ):
+        if not (root / rel).exists():
+            errors.append(f"[{label}] Claude target missing required file: {rel}")
+
+    settings_path = root / ".claude/settings.json"
+    if settings_path.is_file():
+        try:
+            sdata = json.loads(settings_path.read_text(encoding="utf-8"))
+            pre = (sdata.get("hooks") or {}).get("PreToolUse") or []
+            has_guard = any(
+                isinstance(g, dict)
+                and any(
+                    isinstance(h, dict) and "guardrail_check.py" in str(h.get("command", ""))
+                    for h in (g.get("hooks") or [])
+                )
+                for g in pre
+            )
+            if not has_guard:
+                errors.append(f"[{label}] .claude/settings.json missing PreToolUse guardrail_check.py hook")
+        except ValueError as exc:
+            errors.append(f"[{label}] Invalid JSON in .claude/settings.json: {exc}")
+
+    _validate_skills_dir(root, root / ".claude/skills", label, errors)
+
+    rules_dir = root / ".claude/rules"
+    if rules_dir.is_dir():
+        for rpath in sorted(rules_dir.glob("*.md")):
+            fm, _, err = parse_frontmatter(rpath.read_text(encoding="utf-8"))
+            if err:
+                errors.append(f"[{label}] {rpath.relative_to(root)}: {err}")
+            elif fm is not None:
+                unknown = set(fm.keys()) - {"paths"}
+                if unknown:
+                    errors.append(f"[{label}] {rpath.relative_to(root)}: Claude rules only support 'paths' frontmatter, found {sorted(unknown)}")
+
+    agents_dir = root / ".claude/agents"
+    agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+    if not agent_files:
+        errors.append(f"[{label}] No .md subagent files found under .claude/agents/")
+        return
+
+    for apath in agent_files:
+        raw = apath.read_text(encoding="utf-8")
+        rel = apath.relative_to(root)
+        fm, _, err = parse_frontmatter(raw)
+        if err or fm is None:
+            errors.append(f"[{label}] {rel}: {err}")
+            continue
+        unknown = set(fm.keys()) - ALLOWED_CLAUDE_AGENT_KEYS
+        if unknown:
+            errors.append(f"[{label}] {rel}: unsupported Claude subagent keys {sorted(unknown)}")
+        name = fm.get("name")
+        desc = fm.get("description")
+        if not isinstance(name, str) or not name.strip() or ":" in name or name.startswith("-"):
+            errors.append(f"[{label}] {rel}: invalid Claude subagent 'name'")
+        if not isinstance(desc, str) or not desc.strip():
+            errors.append(f"[{label}] {rel}: missing 'description'")
+        tools = _parse_tool_list(fm.get("tools"))
+        disallowed = _parse_tool_list(fm.get("disallowedTools"))
+        if name in READ_ONLY_REVIEW_AGENTS:
+            if "Bash" in tools:
+                errors.append(f"[{label}] {rel}: read-only/review Claude subagent must NOT list 'Bash' in tools")
+            if "Bash" not in disallowed:
+                errors.append(f"[{label}] {rel}: read-only/review Claude subagent must list 'Bash' in disallowedTools")
+
+
+def _validate_cursor_target(root: Path, label: str, errors: List[str]) -> None:
+    for rel in (
+        ".cursor/hooks.json",
+        ".cursor/hooks/guardrail_check.py",
+        ".cursor/hooks/policy.json",
+    ):
+        if not (root / rel).exists():
+            errors.append(f"[{label}] Cursor target missing required file: {rel}")
+
+    hooks_path = root / ".cursor/hooks.json"
+    if hooks_path.is_file():
+        try:
+            hdata = json.loads(hooks_path.read_text(encoding="utf-8"))
+            if hdata.get("version") != 1:
+                errors.append(f"[{label}] .cursor/hooks.json must set integer 'version': 1")
+            pre = (hdata.get("hooks") or {}).get("preToolUse") or []
+            has_guard = any(
+                isinstance(h, dict)
+                and "guardrail_check.py" in str(h.get("command", ""))
+                and h.get("failClosed") is True
+                for h in pre
+            )
+            if not has_guard:
+                errors.append(f"[{label}] .cursor/hooks.json missing failClosed preToolUse guardrail_check.py hook")
+        except ValueError as exc:
+            errors.append(f"[{label}] Invalid JSON in .cursor/hooks.json: {exc}")
+
+    rules_dir = root / ".cursor/rules"
+    if not rules_dir.is_dir():
+        errors.append(f"[{label}] Missing .cursor/rules/ directory")
+    else:
+        stray_md = sorted(rules_dir.glob("*.md"))
+        for sp in stray_md:
+            errors.append(f"[{label}] {sp.relative_to(root)}: Cursor ignores plain .md in .cursor/rules/ (use .mdc)")
+        mdc_files = sorted(rules_dir.glob("*.mdc"))
+        if not mdc_files:
+            errors.append(f"[{label}] No .mdc rule files found under .cursor/rules/")
+        for mpath in mdc_files:
+            fm, _, err = parse_frontmatter(mpath.read_text(encoding="utf-8"))
+            if err or fm is None:
+                errors.append(f"[{label}] {mpath.relative_to(root)}: {err}")
+                continue
+            if not fm.get("description"):
+                errors.append(f"[{label}] {mpath.relative_to(root)}: missing 'description'")
+            if not isinstance(fm.get("alwaysApply"), bool):
+                errors.append(f"[{label}] {mpath.relative_to(root)}: missing boolean 'alwaysApply'")
+            if fm.get("alwaysApply") is False and not fm.get("globs"):
+                errors.append(f"[{label}] {mpath.relative_to(root)}: scoped .mdc rule missing 'globs'")
+
+    _validate_skills_dir(root, root / ".cursor/skills", label, errors)
+
+    agents_dir = root / ".cursor/agents"
+    agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+    if not agent_files:
+        errors.append(f"[{label}] No .md subagent files found under .cursor/agents/")
+        return
+    for apath in agent_files:
+        fm, _, err = parse_frontmatter(apath.read_text(encoding="utf-8"))
+        rel = apath.relative_to(root)
+        if err or fm is None:
+            errors.append(f"[{label}] {rel}: {err}")
+            continue
+        unknown = set(fm.keys()) - ALLOWED_CURSOR_AGENT_KEYS
+        if unknown:
+            errors.append(f"[{label}] {rel}: unsupported Cursor subagent keys {sorted(unknown)}")
+        if not fm.get("name") or not fm.get("description"):
+            errors.append(f"[{label}] {rel}: Cursor subagent missing 'name' or 'description'")
+
+
+def _validate_codex_target(root: Path, label: str, errors: List[str]) -> None:
+    _validate_skills_dir(root, root / ".agents/skills", label, errors)
+    agents_md = root / "AGENTS.md"
+    if agents_md.is_file() and agents_md.stat().st_size > 8192:
+        errors.append(f"[{label}] AGENTS.md exceeds 8 KB ({agents_md.stat().st_size} bytes); keep concise for Codex byte budget")
+
+
+def validate_instance(root: Path, *, is_template: bool) -> List[str]:
+    errors: List[str] = []
+    label = str(root)
+
+    # 1. Canonical core files (required for all targets)
+    for rel in (
+        "AGENTS.md",
+        ".github/knowledge-layer/AGENT_OPERATING_CONTRACT.md",
+    ):
+        if not (root / rel).exists():
+            errors.append(f"[{label}] Missing required file: {rel}")
+
+    contract_path = root / ".github/knowledge-layer/AGENT_OPERATING_CONTRACT.md"
+    if contract_path.is_file():
+        contract_txt = contract_path.read_text(encoding="utf-8")
+        for heading in CONTRACT_HEADINGS:
+            if heading not in contract_txt:
+                errors.append(f"[{label}] Operating Contract missing guardrail section '{heading}'")
+
+    # 2. Target-specific validation (auto-detect installed targets; always validate Copilot in template mode)
+    has_copilot = is_template or (root / ".github/agents").is_dir() or (root / ".github/copilot-instructions.md").is_file()
+    has_claude = (root / ".claude").is_dir() or (root / "CLAUDE.md").is_file()
+    has_cursor = (root / ".cursor").is_dir()
+    has_codex = (root / ".agents/skills").is_dir()
+
+    if not any((has_copilot, has_claude, has_cursor, has_codex)):
+        errors.append(f"[{label}] No supported IDE target directory detected (.github/agents, .claude, .cursor, .agents/skills)")
+    if has_copilot:
+        _validate_copilot_target(root, label, errors)
+    if has_claude:
+        _validate_claude_target(root, label, errors)
+    if has_cursor:
+        _validate_cursor_target(root, label, errors)
+    if has_codex:
+        _validate_codex_target(root, label, errors)
+
+    # 3. Adapted-mode strict placeholder check across all managed files
     if not is_template:
-        check_paths = [root / "AGENTS.md"] + sorted((root / ".github").rglob("*")) if (root / ".github").is_dir() else []
+        check_paths: List[Path] = []
+        for single in ("AGENTS.md", "CLAUDE.md"):
+            p = root / single
+            if p.is_file():
+                check_paths.append(p)
+        for folder in (".github", ".claude", ".cursor", ".agents"):
+            fdir = root / folder
+            if fdir.is_dir():
+                check_paths.extend(sorted(fdir.rglob("*")))
+
         for rpath in check_paths:
             if not rpath.is_file():
                 continue
-            if rpath.suffix not in (".md", ".json", ".yml", ".yaml", ".py"):
+            if rpath.suffix not in (".md", ".mdc", ".json", ".yml", ".yaml", ".py"):
                 continue
             txt = rpath.read_text(encoding="utf-8", errors="ignore")
             hits = PLACEHOLDER_RE.findall(txt)

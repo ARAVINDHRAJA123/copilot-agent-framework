@@ -1,4 +1,4 @@
-"""Automated validation and guardrail tests for copilot-agent-framework."""
+"""Automated validation, multi-IDE compiler, and universal guardrail tests."""
 
 from __future__ import annotations
 
@@ -18,6 +18,32 @@ import init_framework  # noqa: E402
 import validate_framework  # noqa: E402
 
 
+SAMPLE_CONFIG = {
+    "optional_archetypes": ["Research"],
+    "tools_overrides": {
+        "Analysis": ["read", "search", "edit", "mcp:bq-mcp"],
+    },
+    "model_tiers": {
+        "CodeReview": "gpt-4.1-mini",
+        "Orchestrator": "claude-sonnet-4",
+    },
+    "placeholders": {
+        "SYSTEM_NAME": "DbtViewGen",
+        "VERSION": "2.0",
+        "ARTIFACT": "BigQuery authorized view DDL",
+        "PLATFORM": "BigQuery",
+        "ENVIRONMENTS": "dev, test",
+        "PROD_ENV": "prod",
+        "GENERATION_METHOD": "CALL ops.sp_build_view()",
+        "LIVE_MODE": "live",
+        "OFFLINE_MODE": "offline",
+        "STANDALONE_TRIGGER": "one-off cost lookup",
+        "STANDALONE_AUTH": "BQ_AUDIT_TOKEN env var",
+        "SOURCES": "approved dbt docs and BigQuery metadata",
+    },
+}
+
+
 class TestFrameworkValidation(unittest.TestCase):
     def test_root_template_is_valid(self) -> None:
         errors = validate_framework.validate_instance(ROOT, is_template=True)
@@ -34,33 +60,9 @@ class TestFrameworkValidation(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_init_framework_generates_valid_adapted_repo_with_overrides(self) -> None:
-        cfg = {
-            "optional_archetypes": ["Research"],
-            "tools_overrides": {
-                "Analysis": ["read", "search", "edit", "mcp:bq-mcp"],
-            },
-            "model_tiers": {
-                "CodeReview": "gpt-4.1-mini",
-                "Orchestrator": "claude-sonnet-4",
-            },
-            "placeholders": {
-                "SYSTEM_NAME": "DbtViewGen",
-                "VERSION": "2.0",
-                "ARTIFACT": "BigQuery authorized view DDL",
-                "PLATFORM": "BigQuery",
-                "ENVIRONMENTS": "dev, test",
-                "PROD_ENV": "prod",
-                "GENERATION_METHOD": "CALL ops.sp_build_view()",
-                "LIVE_MODE": "live",
-                "OFFLINE_MODE": "offline",
-                "STANDALONE_TRIGGER": "one-off cost lookup",
-                "STANDALONE_AUTH": "BQ_AUDIT_TOKEN env var",
-                "SOURCES": "approved dbt docs and BigQuery metadata",
-            },
-        }
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "adapted"
-            init_framework.adapt_framework(ROOT, dest, cfg)
+            init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG)
             errors = validate_framework.validate_instance(dest, is_template=False)
             self.assertEqual(errors, [])
             self.assertTrue((dest / ".github" / "agents" / "Research.agent.md").is_file())
@@ -146,6 +148,97 @@ class TestFrameworkValidation(unittest.TestCase):
             self.assertTrue(any("{{my-leftover}}" in e for e in errors))
 
 
+class TestMultiIDETargets(unittest.TestCase):
+    def test_all_targets_generate_valid_self_contained_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "all-targets"
+            init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG, targets=["all"])
+            errors = validate_framework.validate_instance(dest, is_template=False)
+            self.assertEqual(errors, [])
+
+            # Claude Code assertions
+            self.assertTrue((dest / "CLAUDE.md").is_file())
+            claude_orch = (dest / ".claude" / "agents" / "Orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn("`Memory`, `Research`.", claude_orch)
+            claude_cr = (dest / ".claude" / "agents" / "CodeReview.md").read_text(encoding="utf-8")
+            self.assertIn("tools: Read, Grep, Glob, Edit, Write", claude_cr)
+            self.assertIn("disallowedTools: Bash", claude_cr)
+            self.assertIn("model: gpt-4.1-mini", claude_cr)
+            claude_analysis = (dest / ".claude" / "agents" / "Analysis.md").read_text(encoding="utf-8")
+            self.assertIn("mcp__bq-mcp__*", claude_analysis)
+            self.assertIn("disallowedTools: Bash", claude_analysis)
+            claude_dep = (dest / ".claude" / "agents" / "Deployment.md").read_text(encoding="utf-8")
+            self.assertIn("  - human-apply-gate", claude_dep)
+
+            # Cursor assertions
+            self.assertTrue((dest / ".cursor" / "rules" / "operating-contract.mdc").is_file())
+            cursor_orch = (dest / ".cursor" / "agents" / "Orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn("readonly: true", cursor_orch)
+            self.assertIn("`Memory`, `Research`.", cursor_orch)
+            cursor_cr = (dest / ".cursor" / "agents" / "CodeReview.md").read_text(encoding="utf-8")
+            self.assertNotIn("readonly: true", cursor_cr)  # CodeReview writes 03-code-review-feedback.md
+            cursor_hooks = json.loads((dest / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertEqual(cursor_hooks["version"], 1)
+            self.assertTrue(cursor_hooks["hooks"]["preToolUse"][0]["failClosed"])
+
+            # Codex assertions
+            self.assertTrue((dest / ".agents" / "skills" / "human-apply-gate" / "SKILL.md").is_file())
+            self.assertTrue((dest / ".agents" / "skills" / "run-audit-rubric" / "SKILL.md").is_file())
+
+    def test_single_standalone_targets_validate_without_copilot(self) -> None:
+        for target in ("claude", "cursor", "codex"):
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / f"only-{target}"
+                init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG, targets=[target])
+                self.assertFalse((dest / ".github" / "agents").exists(), f"{target} should not emit copilot agents")
+                errors = validate_framework.validate_instance(dest, is_template=False)
+                self.assertEqual(errors, [], f"Standalone target '{target}' failed validation: {errors}")
+
+    def test_claude_and_cursor_json_merges_preserve_existing_config_and_are_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "merge-test"
+            (dest / ".claude").mkdir(parents=True)
+            (dest / ".cursor").mkdir(parents=True)
+            (dest / ".claude" / "settings.json").write_text(
+                json.dumps({"permissions": {"allow": ["Read"]}, "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}),
+                encoding="utf-8",
+            )
+            (dest / ".cursor" / "hooks.json").write_text(
+                json.dumps({"version": 1, "hooks": {"stop": [{"command": "./custom-stop.sh"}]}}),
+                encoding="utf-8",
+            )
+
+            # Run twice to verify non-destructive merge + idempotency
+            init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG, targets=["claude", "cursor"])
+            init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG, targets=["claude", "cursor"])
+
+            claude_settings = json.loads((dest / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(claude_settings["permissions"], {"allow": ["Read"]})
+            self.assertEqual(len(claude_settings["hooks"]["SessionStart"]), 1)
+            self.assertEqual(len(claude_settings["hooks"]["PreToolUse"]), 1)
+
+            cursor_hooks = json.loads((dest / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(cursor_hooks["hooks"]["stop"]), 1)
+            self.assertEqual(len(cursor_hooks["hooks"]["preToolUse"]), 1)
+
+    def test_validator_catches_invalid_cursor_and_claude_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "bad-multi"
+            init_framework.adapt_framework(ROOT, dest, SAMPLE_CONFIG, targets=["claude", "cursor"])
+
+            # Introduce plain .md in .cursor/rules/ and Bash in Claude CodeReview
+            (dest / ".cursor" / "rules" / "stray.md").write_text("# Stray\n", encoding="utf-8")
+            (dest / ".claude" / "agents" / "CodeReview.md").write_text(
+                "---\nname: CodeReview\ndescription: Bad\ntools: Read, Bash\n---\nBody\n",
+                encoding="utf-8",
+            )
+            errors = validate_framework.validate_instance(dest, is_template=False)
+            joined = "\n".join(errors)
+            self.assertIn("Cursor ignores plain .md", joined)
+            self.assertIn("must NOT list 'Bash'", joined)
+            self.assertIn("must list 'Bash' in disallowedTools", joined)
+
+
 class TestGuardrailHook(unittest.TestCase):
     POLICY = {
         "system_name": "TestSys",
@@ -219,12 +312,14 @@ class TestGuardrailHook(unittest.TestCase):
             )
             self.assertTrue(allowed, f"Unexpectedly blocked {path}: {reason}")
 
-    def test_hook_cli_exits_2_on_deny_and_0_on_allow(self) -> None:
+    def test_hook_cli_exits_2_on_deny_and_0_on_allow_across_harnesses(self) -> None:
         hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
+
+        # 1. VS Code Copilot & Claude Code format
         deny_proc = subprocess.run(
             [sys.executable, str(hook_script)],
             input=json.dumps(
-                {"hook_event_name": "PreToolUse", "tool_name": "bash", "tool_input": {"command": "kubectl apply -f x.yaml"}}
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "kubectl apply -f x.yaml"}}
             ),
             text=True,
             capture_output=True,
@@ -233,23 +328,104 @@ class TestGuardrailHook(unittest.TestCase):
         self.assertEqual(deny_proc.returncode, 2)
         out = json.loads(deny_proc.stdout)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("Human-apply gate", deny_proc.stderr)
+
+        claude_read_deny = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(
+                {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "/repo/.env.local"}}
+            ),
+            text=True,
+            capture_output=True,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(claude_read_deny.returncode, 2)
+        self.assertEqual(json.loads(claude_read_deny.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
         allow_proc = subprocess.run(
             [sys.executable, str(hook_script)],
             input=json.dumps(
-                {"hook_event_name": "PreToolUse", "tool_name": "bash", "tool_input": {"command": "git status"}}
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git status"}}
             ),
             text=True,
             capture_output=True,
             cwd=str(ROOT),
         )
         self.assertEqual(allow_proc.returncode, 0)
+        self.assertEqual(json.loads(allow_proc.stdout), {})
 
-    def test_hook_cli_respects_payload_cwd_for_policy(self) -> None:
+        # 2. Copilot CLI camelCase format
+        cli_deny = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(
+                {"hookEventName": "preToolUse", "toolName": "bash", "toolArgs": json.dumps({"command": "terraform apply"})}
+            ),
+            text=True,
+            capture_output=True,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(cli_deny.returncode, 2)
+        self.assertEqual(json.loads(cli_deny.stdout)["permissionDecision"], "deny")
+
+        # 3. Cursor preToolUse & beforeShellExecution & beforeReadFile (MUST emit permission: allow/deny)
+        cursor_allow = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(
+                {
+                    "hook_event_name": "preToolUse",
+                    "cursor_version": "1.7.2",
+                    "workspace_roots": [str(ROOT)],
+                    "tool_name": "Shell",
+                    "tool_input": {"command": "git status"},
+                }
+            ),
+            text=True,
+            capture_output=True,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(cursor_allow.returncode, 0)
+        self.assertEqual(json.loads(cursor_allow.stdout), {"permission": "allow"})
+
+        cursor_deny = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(
+                {
+                    "hook_event_name": "beforeShellExecution",
+                    "cursor_version": "1.7.2",
+                    "command": "kubectl apply -f manifest.yaml",
+                }
+            ),
+            text=True,
+            capture_output=True,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(cursor_deny.returncode, 2)
+        c_out = json.loads(cursor_deny.stdout)
+        self.assertEqual(c_out["permission"], "deny")
+        self.assertTrue(c_out.get("user_message"))
+        self.assertTrue(c_out.get("agent_message"))
+
+        cursor_read_deny = subprocess.run(
+            [sys.executable, str(hook_script)],
+            input=json.dumps(
+                {
+                    "hook_event_name": "beforeReadFile",
+                    "cursor_version": "1.7.2",
+                    "file_path": "/app/.env.production",
+                }
+            ),
+            text=True,
+            capture_output=True,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(cursor_read_deny.returncode, 2)
+        self.assertEqual(json.loads(cursor_read_deny.stdout)["permission"], "deny")
+
+    def test_hook_cli_respects_payload_cwd_and_workspace_roots_for_policy(self) -> None:
         hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
         with tempfile.TemporaryDirectory() as tmp:
             custom_repo = Path(tmp) / "custom"
-            hooks_dir = custom_repo / ".github" / "hooks"
+            hooks_dir = custom_repo / ".cursor" / "hooks"
             hooks_dir.mkdir(parents=True)
             (hooks_dir / "policy.json").write_text(
                 json.dumps({"system_name": "Custom", "prod_identifiers": ["live_eu"]}),
@@ -259,9 +435,10 @@ class TestGuardrailHook(unittest.TestCase):
                 [sys.executable, str(hook_script)],
                 input=json.dumps(
                     {
-                        "hook_event_name": "PreToolUse",
-                        "cwd": str(custom_repo),
-                        "tool_name": "bash",
+                        "hook_event_name": "preToolUse",
+                        "cursor_version": "1.7.2",
+                        "workspace_roots": [str(custom_repo)],
+                        "tool_name": "Shell",
                         "tool_input": {"command": "bq update live_eu:dataset.tbl"},
                     }
                 ),
@@ -271,18 +448,40 @@ class TestGuardrailHook(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             out = json.loads(proc.stdout)
-            self.assertIn("live_eu", out["permissionDecisionReason"])
+            self.assertEqual(out["permission"], "deny")
+            self.assertIn("live_eu", out["agent_message"])
 
-    def test_post_tool_use_flags_leading_dash_in_agent_outputs(self) -> None:
+    def test_post_tool_use_flags_leading_dash_in_agent_outputs_for_copilot_and_cursor(self) -> None:
+        hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / ".github" / "agent-outputs" / "03-code-review-feedback.md"
             bad.parent.mkdir(parents=True)
             bad.write_text("---\ntitle: bad\n---\n# Review\n", encoding="utf-8")
+
+            # Copilot/Claude format
             warn = guardrail_check.evaluate_post_tool_use(
                 {"hook_event_name": "PostToolUse", "tool_name": "edit", "tool_input": {"path": str(bad)}}
             )
             self.assertIsNotNone(warn)
             self.assertIn("starts with '---'", warn)
+
+            # Cursor postToolUse snake_case additional_context format
+            cursor_post = subprocess.run(
+                [sys.executable, str(hook_script)],
+                input=json.dumps(
+                    {
+                        "hook_event_name": "postToolUse",
+                        "cursor_version": "1.7.2",
+                        "tool_name": "Write",
+                        "tool_input": {"file_path": str(bad)},
+                    }
+                ),
+                text=True,
+                capture_output=True,
+                cwd=str(ROOT),
+            )
+            self.assertEqual(cursor_post.returncode, 0)
+            self.assertIn("starts with '---'", json.loads(cursor_post.stdout)["additional_context"])
 
 
 if __name__ == "__main__":

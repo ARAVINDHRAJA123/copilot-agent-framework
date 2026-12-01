@@ -1,8 +1,8 @@
-# Multi-Agent Generation Framework — Template (v2.0)
+# Multi-Agent Generation Framework — Template (v3.0)
 
 [![CI](https://github.com/ARAVINDHRAJA123/copilot-agent-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/ARAVINDHRAJA123/copilot-agent-framework/actions/workflows/ci.yml)
 
-A reusable, **project-agnostic** multi-agent governance framework for **VS Code GitHub Copilot Chat, GitHub Copilot CLI, GitHub Copilot coding agent, and `AGENTS.md`-compatible runners**. It **generates an artifact via one sanctioned path, reviews it, tests it, and prepares deployment — while a human applies every live change** and **deterministic runtime hooks** enforce safety outside the LLM prompt.
+A reusable, **project-agnostic, multi-IDE** multi-agent governance framework compiling from **one canonical source of truth** to **VS Code GitHub Copilot, Claude Code, Cursor, and OpenAI Codex**. It **generates an artifact via one sanctioned path, reviews it, tests it, and prepares deployment — while a human applies every live change** and a **universal deterministic runtime hook engine** enforces safety outside the LLM prompt.
 
 ---
 
@@ -82,13 +82,21 @@ A reusable, **project-agnostic** multi-agent governance framework for **VS Code 
 
 ## Quick start: adapt to your project in one command
 
-1. Create a `framework.config.json` (see [examples/config-generator/framework.config.json](examples/config-generator/framework.config.json)) and run (non-destructive by default — preserves existing `.github/` workflows, `CODEOWNERS`, and templates; pass `--clean` to reset `.github/`):
+1. Create a `framework.config.json` (see [examples/config-generator/framework.config.json](examples/config-generator/framework.config.json)) and run (non-destructive by default — preserves existing `.github/` workflows, `CODEOWNERS`, `.claude/settings.json` user settings, and `.cursor/hooks.json` entries; pass `--clean` to reset target folders):
    ```bash
+   # Default (VS Code GitHub Copilot)
    python3 scripts/init_framework.py \
      --config examples/config-generator/framework.config.json \
      --dest /path/to/your-repo
+
+   # Multi-IDE (any combination of: copilot, claude, cursor, codex, or all)
+   python3 scripts/init_framework.py \
+     --config examples/config-generator/framework.config.json \
+     --dest /path/to/your-repo \
+     --targets copilot,claude,cursor,codex
    ```
    Optional `framework.config.json` blocks:
+   - `"targets"`: list of IDE targets to emit (`["copilot"]` by default; supports `copilot`, `claude`, `cursor`, `codex`, `all`). Only emit the targets your team actually uses so IDEs that cross-read folders (e.g., Cursor reading `.claude/`) don't double-load rules or hooks.
    - `"tools_overrides"`: replace default tool allowlists per agent (e.g., `{"Analysis": ["read", "search", "edit", "mcp:bq-mcp"]}` to remove shell `execute` when a read-only MCP server is available).
    - `"model_tiers"`: opt-in per-agent `model:` frontmatter pins (e.g., fast model for `CodeReview`/`Triage`, reasoning model for `Orchestrator`/`Development`). Omitted by default so agents inherit your active model picker.
 2. Or validate an existing adapted repo at any time:
@@ -99,6 +107,15 @@ A reusable, **project-agnostic** multi-agent governance framework for **VS Code 
    ```bash
    python3 -m unittest discover -s tests -v
    ```
+
+### Multi-IDE target matrix
+
+| Target (`--targets`) | Root Instructions | Scoped Rules | Custom Subagents | Skills (`SKILL.md`) | Runtime Hooks |
+|---|---|---|---|---|---|
+| `copilot` (default) | `AGENTS.md` + `.github/copilot-instructions.md` | `.github/instructions/*.instructions.md` | `.github/agents/*.agent.md` | `.github/skills/` | `.github/hooks/guardrails.json` |
+| `claude` | `AGENTS.md` + `CLAUDE.md` | `.claude/rules/*.md` (`paths:`) | `.claude/agents/*.md` (`tools`, `disallowedTools`, `skills`) | `.claude/skills/` | `.claude/settings.json` (merged) |
+| `cursor` | `AGENTS.md` + `.cursor/rules/operating-contract.mdc` | `.cursor/rules/*.mdc` (`globs:`) | `.cursor/agents/*.md` (`readonly: true` on non-writing agents) | `.cursor/skills/` | `.cursor/hooks.json` (`version: 1`, `failClosed: true`, merged) |
+| `codex` | `AGENTS.md` (< 8 KB budget) | — | `AGENTS.md` triggers | `.agents/skills/` | — |
 
 ### Placeholder reference
 | Placeholder | Used by | Example |

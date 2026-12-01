@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""Deterministic runtime guardrail hook for VS Code / GitHub Copilot agents.
+"""Universal deterministic runtime guardrail hook for multi-IDE coding agents.
 
 Enforces core Operating Contract invariants outside the LLM prompt:
 - Rule #1 & #3: Block live apply/deploy/mutation commands (especially prod)
 - Rule #11: Block secret file reads/prints or credential exfiltration
 - Rule #6 / Agent Outputs: Warn when `.github/agent-outputs/*.md` starts with `---`
 
-Compatible with VS Code (`hook_event_name`, `tool_name`, `tool_input`,
-`hookSpecificOutput`) and GitHub Copilot CLI (`hookEventName`, `toolName`,
-`toolArgs`) stdin JSON payloads. Fails closed (exit 2 + JSON deny) on violations.
+Supported harnesses (auto-detected from stdin JSON payload):
+- VS Code GitHub Copilot (`PreToolUse`, `PostToolUse`, `tool_name`, `tool_input`)
+- GitHub Copilot CLI (`preToolUse`, `postToolUse`, `toolName`, `toolArgs`)
+- Claude Code (`PreToolUse`, `PostToolUse`, `tool_name`, `tool_input`, `CLAUDE_PROJECT_DIR`)
+- Cursor IDE & CLI (`preToolUse`, `postToolUse`, `beforeShellExecution`, `beforeReadFile`,
+  `beforeTabFileRead`, `afterFileEdit`, `cursor_version`, `workspace_roots`)
+
+Fails closed (exit 2 + JSON deny + stderr reason) on policy violations.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -44,6 +50,17 @@ FILE_TOOL_HINTS = (
     "replace",
     "file",
 )
+
+CURSOR_PRE_EVENTS = {
+    "beforeshellexecution",
+    "beforereadfile",
+    "beforetabfileread",
+}
+
+CURSOR_POST_EVENTS = {
+    "afterfileedit",
+    "aftertabfileedit",
+}
 
 # Mutating deployment / apply commands barred by Human-Apply Gate (#3)
 MUTATING_APPLY_PATTERNS = (
@@ -90,13 +107,39 @@ INFRA_CLI_RE = re.compile(
 )
 
 
+def _resolve_base_dir(payload: Dict[str, Any]) -> Optional[Path]:
+    cwd_raw = payload.get("cwd")
+    if isinstance(cwd_raw, str) and cwd_raw.strip():
+        return Path(cwd_raw.strip())
+    roots = payload.get("workspace_roots")
+    if isinstance(roots, list) and roots and isinstance(roots[0], str) and roots[0].strip():
+        return Path(roots[0].strip())
+    for env_key in ("CLAUDE_PROJECT_DIR", "CURSOR_PROJECT_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val)
+    return None
+
+
 def load_policy(base_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Load `.github/hooks/policy.json` if present, falling back to safe defaults."""
-    candidates = []
-    if base_dir is not None:
-        candidates.append(base_dir / ".github" / "hooks" / "policy.json")
-    candidates.append(Path.cwd() / ".github" / "hooks" / "policy.json")
-    candidates.append(Path(__file__).resolve().parent.parent / "policy.json")
+    """Load `policy.json` from any supported hook location, falling back to safe defaults."""
+    candidates: List[Path] = []
+    search_roots = [r for r in (base_dir, Path.cwd()) if r is not None]
+    for root in search_roots:
+        candidates.extend(
+            [
+                root / ".github" / "hooks" / "policy.json",
+                root / ".claude" / "hooks" / "policy.json",
+                root / ".cursor" / "hooks" / "policy.json",
+            ]
+        )
+    script_dir = Path(__file__).resolve().parent
+    candidates.extend(
+        [
+            script_dir / "policy.json",
+            script_dir.parent / "policy.json",
+        ]
+    )
 
     for path in candidates:
         if path.is_file():
@@ -109,7 +152,17 @@ def load_policy(base_dir: Optional[Path] = None) -> Dict[str, Any]:
     return {}
 
 
-def _extract_command(tool_input: Any) -> str:
+def is_cursor_payload(payload: Dict[str, Any]) -> bool:
+    """Detect Cursor hook payloads so allow/deny JSON matches Cursor's strict schema."""
+    event = str(payload.get("hook_event_name") or payload.get("hookEventName") or "").lower()
+    if event in CURSOR_PRE_EVENTS or event in CURSOR_POST_EVENTS:
+        return True
+    if "cursor_version" in payload or "workspace_roots" in payload:
+        return True
+    return False
+
+
+def _extract_command(tool_input: Any, payload: Optional[Dict[str, Any]] = None) -> str:
     if isinstance(tool_input, str):
         return tool_input
     if isinstance(tool_input, dict):
@@ -117,10 +170,14 @@ def _extract_command(tool_input: Any) -> str:
             val = tool_input.get(key)
             if isinstance(val, str) and val.strip():
                 return val
+    if isinstance(payload, dict):
+        val = payload.get("command")
+        if isinstance(val, str) and val.strip():
+            return val
     return ""
 
 
-def _extract_paths(tool_input: Any) -> List[str]:
+def _extract_paths(tool_input: Any, payload: Optional[Dict[str, Any]] = None) -> List[str]:
     paths: List[str] = []
     if isinstance(tool_input, dict):
         for key in ("path", "Path", "filePath", "file_path", "target", "filename", "TargetFile"):
@@ -129,6 +186,18 @@ def _extract_paths(tool_input: Any) -> List[str]:
                 paths.append(val.strip())
     elif isinstance(tool_input, str) and tool_input.strip():
         paths.append(tool_input.strip())
+    if isinstance(payload, dict):
+        for key in ("file_path", "filePath", "path"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip() and val.strip() not in paths:
+                paths.append(val.strip())
+        attachments = payload.get("attachments")
+        if isinstance(attachments, list):
+            for att in attachments:
+                if isinstance(att, dict):
+                    fp = att.get("file_path")
+                    if isinstance(fp, str) and fp.strip() and fp.strip() not in paths:
+                        paths.append(fp.strip())
     return paths
 
 
@@ -169,6 +238,7 @@ def _matches_prod_identifier(segment: str, prod_ids: List[str]) -> Optional[str]
 def evaluate_pre_tool_use(payload: Dict[str, Any], policy: Optional[Dict[str, Any]] = None) -> Tuple[bool, Optional[str]]:
     """Return (allowed, denial_reason)."""
     policy = policy or {}
+    event_lower = str(payload.get("hook_event_name") or payload.get("hookEventName") or "").lower()
     tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     tool_input = payload.get("tool_input")
     if tool_input is None:
@@ -184,20 +254,27 @@ def evaluate_pre_tool_use(payload: Dict[str, Any], policy: Optional[Dict[str, An
     secret_files = tuple(policy.get("protected_secret_files") or DEFAULT_SECRET_FILES)
     prod_ids = list(dict.fromkeys([*(policy.get("prod_identifiers") or []), *DEFAULT_PROD_IDENTIFIERS]))
 
-    is_shell = any(h in tool_name for h in SHELL_TOOL_HINTS) or bool(_extract_command(tool_input))
-    is_file_tool = any(h in tool_name for h in FILE_TOOL_HINTS) or bool(_extract_paths(tool_input))
+    cmd = _extract_command(tool_input, payload)
+    paths = _extract_paths(tool_input, payload)
+
+    is_shell = (
+        event_lower == "beforeshellexecution"
+        or any(h in tool_name for h in SHELL_TOOL_HINTS)
+        or bool(cmd)
+    )
+    is_file_tool = (
+        event_lower in ("beforereadfile", "beforetabfileread")
+        or any(h in tool_name for h in FILE_TOOL_HINTS)
+        or bool(paths)
+    )
 
     if is_file_tool:
-        for path in _extract_paths(tool_input):
+        for path in paths:
             hit = _mentions_secret_file(path, secret_files)
             if hit:
                 return False, f"Secrets guardrail (#11): direct access to protected secret file '{hit}' is blocked."
 
-    if is_shell:
-        cmd = _extract_command(tool_input)
-        if not cmd:
-            return True, None
-
+    if is_shell and cmd:
         for segment in _split_shell_segments(cmd):
             if (
                 SECRET_ENV_PRINT_RE.search(segment)
@@ -249,10 +326,9 @@ def evaluate_post_tool_use(payload: Dict[str, Any]) -> Optional[str]:
         except ValueError:
             pass
 
-    cwd_raw = payload.get("cwd")
-    base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+    base_dir = _resolve_base_dir(payload)
 
-    for raw_path in _extract_paths(tool_input):
+    for raw_path in _extract_paths(tool_input, payload):
         norm = raw_path.replace("\\", "/")
         if ".github/agent-outputs/" in norm and norm.endswith(".md"):
             p = Path(raw_path)
@@ -271,7 +347,19 @@ def evaluate_post_tool_use(payload: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _deny_response(event_name: str, reason: str) -> Dict[str, Any]:
+def _allow_response(is_cursor: bool) -> Dict[str, Any]:
+    if is_cursor:
+        return {"permission": "allow"}
+    return {}
+
+
+def _deny_response(event_name: str, reason: str, *, is_cursor: bool = False) -> Dict[str, Any]:
+    if is_cursor:
+        return {
+            "permission": "deny",
+            "user_message": reason,
+            "agent_message": reason,
+        }
     return {
         "permissionDecision": "deny",
         "permissionDecisionReason": reason,
@@ -283,6 +371,17 @@ def _deny_response(event_name: str, reason: str) -> Dict[str, Any]:
     }
 
 
+def _post_warning_response(event_name: str, warning: str, *, is_cursor: bool = False) -> Dict[str, Any]:
+    if is_cursor:
+        return {"additional_context": warning}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": event_name or "PostToolUse",
+            "additionalContext": warning,
+        }
+    }
+
+
 def main() -> int:
     raw = sys.stdin.read().strip()
     if not raw:
@@ -291,27 +390,36 @@ def main() -> int:
     try:
         payload = json.loads(raw)
     except ValueError:
-        print(json.dumps(_deny_response("PreToolUse", "Malformed JSON hook input; failing closed.")))
+        reason = "Malformed JSON hook input; failing closed."
+        print(json.dumps(_deny_response("PreToolUse", reason)))
+        print(reason, file=sys.stderr)
+        return 2
+
+    if not isinstance(payload, dict):
+        reason = "Hook input must be a JSON object; failing closed."
+        print(json.dumps(_deny_response("PreToolUse", reason)))
+        print(reason, file=sys.stderr)
         return 2
 
     event_name = str(payload.get("hook_event_name") or payload.get("hookEventName") or "PreToolUse")
     lowered = event_name.lower()
+    cursor_mode = is_cursor_payload(payload)
 
-    if lowered == "pretooluse":
-        cwd_raw = payload.get("cwd")
-        base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else None
-        policy = load_policy(base_dir)
+    if lowered == "pretooluse" or lowered in CURSOR_PRE_EVENTS:
+        policy = load_policy(_resolve_base_dir(payload))
         allowed, reason = evaluate_pre_tool_use(payload, policy)
         if not allowed:
-            print(json.dumps(_deny_response(event_name, reason or "Blocked by framework policy.")))
+            final_reason = reason or "Blocked by framework policy."
+            print(json.dumps(_deny_response(event_name, final_reason, is_cursor=cursor_mode)))
+            print(final_reason, file=sys.stderr)
             return 2
-        print("{}")
+        print(json.dumps(_allow_response(cursor_mode)))
         return 0
 
-    if lowered == "posttooluse":
+    if lowered == "posttooluse" or lowered in CURSOR_POST_EVENTS:
         warning = evaluate_post_tool_use(payload)
         if warning:
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": warning}}))
+            print(json.dumps(_post_warning_response(event_name, warning, is_cursor=cursor_mode)))
         else:
             print("{}")
         return 0
