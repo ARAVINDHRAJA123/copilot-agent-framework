@@ -7,7 +7,7 @@
     "PLATFORM": "Kubernetes (GKE)",
     "ENVIRONMENTS": "dev, staging",
     "PROD_ENV": "prod",
-    "GENERATION_METHOD": "kubectl diff --dry-run=server -f",
+    "GENERATION_METHOD": "kustomize build overlays/<env>",
     "LIVE_MODE": "live",
     "OFFLINE_MODE": "offline",
     "STANDALONE_TRIGGER": "one-off current pod resource usage/limits lookup",

@@ -15,7 +15,7 @@ Follows `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md`.
 # Generation
 
 ## THE ONE RULE
-In `live`, produce `Kubernetes Deployment/Service manifest` **only** via `kubectl diff --dry-run=server -f` and write the result under `output/`. NEVER hand-write, reconstruct, or read a stale local copy in place of generating. If you find yourself doing that, stop and use the sanctioned method.
+In `live`, produce `Kubernetes Deployment/Service manifest` **only** via `kustomize build overlays/<env>` and write the result under `output/`. NEVER hand-write, reconstruct, or read a stale local copy in place of generating. If you find yourself doing that, stop and use the sanctioned method.
 
 ## Mode detection (ONCE per run)
 Decide `live` vs `offline` on whether `Kubernetes (GKE)` is reachable (e.g., a valid credential/token returns) — **not** on whether a CLI is on `PATH`. Probe once at the start of the run; reuse the mode on later responses; re-probe only if a live call actually fails.

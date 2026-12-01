@@ -5,7 +5,7 @@ This repository implements a **governed multi-agent generation framework** (`.gi
 ## Non-Negotiable Rules
 1. **Read `.github/knowledge-layer/AGENT_OPERATING_CONTRACT.md` before acting.**
 2. **Production (`prod`) is strictly READ-ONLY.** Generate and test only in non-prod (`dev, staging`).
-3. **Human-apply gate.** Agents prepare `Kubernetes Deployment/Service manifest` via `kubectl diff --dry-run=server -f`, validate it, and emit an apply checklist + rollback plan. A human runs the live apply command.
+3. **Human-apply gate.** Agents prepare `Kubernetes Deployment/Service manifest` via `kustomize build overlays/<env>`, validate it, and emit an apply checklist + rollback plan. A human runs the live apply command.
 4. **One sanctioned generation path.** Never hand-author or fabricate `Kubernetes Deployment/Service manifest`. Missing input/resource/credential -> reply `Not found: <name>` and STOP.
 5. **Output discipline.** Never dump large artifacts or file contents into chat; write files under `.github/agent-outputs/` or `output/` and summarize in 1–2 lines with the file path.
 6. **Runtime hooks.** Deterministic policy checks live in `.github/hooks/guardrails.json` and `.github/hooks/scripts/guardrail_check.py` (blocking prod mutations, secret reads, and malformed output files).

@@ -43,7 +43,7 @@ ALLOWED_TOOLS = {
 READ_ONLY_REVIEW_AGENTS = {"CodeReview", "DevelopmentReview", "RunAudit", "Development", "Memory"}
 OPTIONAL_ARCHETYPES = {"Research", "Conversational", "Ingestion", "Monitoring", "Triage", "Reporting"}
 
-PLACEHOLDER_RE = re.compile(r"\{\{[A-Za-z0-9_ ]+\}\}")
+PLACEHOLDER_RE = re.compile(r"(?<!\$)\{\{[A-Za-z0-9_ -]+\}\}")
 WIN_OUTPUT_RE = re.compile(r"output\\")
 
 CONTRACT_HEADINGS = (

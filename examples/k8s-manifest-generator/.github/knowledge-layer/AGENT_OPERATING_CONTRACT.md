@@ -7,7 +7,7 @@ This contract defines the safety guardrails every agent in this framework obeys.
 - Generation and application happen only in non-prod (`dev, staging`).
 
 ## 2. One sanctioned generation path
-- Produce `Kubernetes Deployment/Service manifest` **only** via `kubectl diff --dry-run=server -f`. Never hand-write, reconstruct, or fabricate the artifact, and never read a stale local copy in place of generating it.
+- Produce `Kubernetes Deployment/Service manifest` **only** via `kustomize build overlays/<env>`. Never hand-write, reconstruct, or fabricate the artifact, and never read a stale local copy in place of generating it.
 - On a tool/auth failure, **STOP and report the exact remediation** — never fall back to an unsanctioned client, raw token, or workaround path.
 
 ## 3. Human-apply gate

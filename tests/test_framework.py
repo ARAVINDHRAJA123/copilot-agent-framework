@@ -33,9 +33,16 @@ class TestFrameworkValidation(unittest.TestCase):
         errors = validate_framework.validate_instance(ex, is_template=False)
         self.assertEqual(errors, [])
 
-    def test_init_framework_generates_valid_adapted_repo(self) -> None:
+    def test_init_framework_generates_valid_adapted_repo_with_overrides(self) -> None:
         cfg = {
             "optional_archetypes": ["Research"],
+            "tools_overrides": {
+                "Analysis": ["read", "search", "edit", "mcp:bq-mcp"],
+            },
+            "model_tiers": {
+                "CodeReview": "gpt-4.1-mini",
+                "Orchestrator": "claude-sonnet-4",
+            },
             "placeholders": {
                 "SYSTEM_NAME": "DbtViewGen",
                 "VERSION": "2.0",
@@ -58,10 +65,38 @@ class TestFrameworkValidation(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertTrue((dest / ".github" / "agents" / "Research.agent.md").is_file())
             self.assertFalse((dest / ".github" / "agents" / "Triage.agent.md").exists())
+
             orch_txt = (dest / ".github" / "agents" / "Orchestrator.agent.md").read_text(encoding="utf-8")
             self.assertIn("'Research'", orch_txt)
+            self.assertIn("`Memory`, `Research`.", orch_txt)
+            self.assertIn("model: 'claude-sonnet-4'", orch_txt)
+
+            analysis_txt = (dest / ".github" / "agents" / "Analysis.agent.md").read_text(encoding="utf-8")
+            self.assertIn("tools: ['read', 'search', 'edit', 'mcp:bq-mcp']", analysis_txt)
+            self.assertNotIn("'execute'", analysis_txt)
+
+            cr_txt = (dest / ".github" / "agents" / "CodeReview.agent.md").read_text(encoding="utf-8")
+            self.assertIn("model: 'gpt-4.1-mini'", cr_txt)
+
             policy = json.loads((dest / ".github" / "hooks" / "policy.json").read_text(encoding="utf-8"))
             self.assertIn("prod", policy["prod_identifiers"])
+
+    def test_init_framework_preserves_existing_repo_github_files(self) -> None:
+        cfg = json.loads((ROOT / "examples" / "config-generator" / "framework.config.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "existing-repo"
+            (dest / ".github" / "workflows").mkdir(parents=True)
+            codeowners = dest / ".github" / "CODEOWNERS"
+            existing_wf = dest / ".github" / "workflows" / "release.yml"
+            codeowners.write_text("* @platform-team\n", encoding="utf-8")
+            existing_wf.write_text("name: Release\non: push\n", encoding="utf-8")
+
+            init_framework.adapt_framework(ROOT, dest, cfg)
+            self.assertTrue(codeowners.is_file())
+            self.assertEqual(codeowners.read_text(encoding="utf-8"), "* @platform-team\n")
+            self.assertTrue(existing_wf.is_file())
+            self.assertEqual(existing_wf.read_text(encoding="utf-8"), "name: Release\non: push\n")
+            self.assertEqual(validate_framework.validate_instance(dest, is_template=False), [])
 
     def test_examples_match_init_framework_output_without_drift(self) -> None:
         for name in ("config-generator", "k8s-manifest-generator"):
@@ -94,6 +129,22 @@ class TestFrameworkValidation(unittest.TestCase):
             self.assertIn("unsupported frontmatter keys ['tags']", joined)
             self.assertIn("must NOT have 'execute' tool", joined)
 
+    def test_validator_ignores_github_actions_expressions_but_catches_hyphen_placeholders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "gha"
+            cfg = json.loads((ROOT / "examples" / "config-generator" / "framework.config.json").read_text(encoding="utf-8"))
+            init_framework.adapt_framework(ROOT, dest, cfg)
+            wf = dest / ".github" / "workflows" / "copilot-setup-steps.yml"
+            wf.write_text(
+                wf.read_text(encoding="utf-8") + "\n# Uses ${{ secrets.GCP_SA_KEY }} and ${{ env }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(validate_framework.validate_instance(dest, is_template=False), [])
+
+            wf.write_text(wf.read_text(encoding="utf-8") + "\n# Broken {{my-leftover}}\n", encoding="utf-8")
+            errors = validate_framework.validate_instance(dest, is_template=False)
+            self.assertTrue(any("{{my-leftover}}" in e for e in errors))
+
 
 class TestGuardrailHook(unittest.TestCase):
     POLICY = {
@@ -105,9 +156,14 @@ class TestGuardrailHook(unittest.TestCase):
     def test_blocks_prod_apply_and_live_mutations(self) -> None:
         blocked = [
             "kubectl apply -f out.yaml -n prod",
+            "kubectl apply -f out.yaml --dry-run=none",
+            "kubectl apply -f out.yaml --dry-run=false",
+            "kubectl diff --dry-run=server -f a.yaml && kubectl apply -f a.yaml",
             "kubectl delete deployment web -n staging",
             "gcloud run services replace service.yaml --region us-central1",
             "gcloud run deploy api --image gcr.io/p/api --project prod",
+            "cd infra && CLOUDSDK_CORE_PROJECT=acme_prod gcloud run deploy api",
+            "bq update acme_prod:analytics.events",
             "terraform apply -auto-approve",
             "git push origin main --force",
             "rm -rf /",
@@ -123,9 +179,12 @@ class TestGuardrailHook(unittest.TestCase):
     def test_allows_sanctioned_read_only_and_dry_run_commands(self) -> None:
         allowed_cmds = [
             "gcloud run services describe checkout-api --region us-central1 --format=export",
+            "kustomize build overlays/staging",
             "kubectl diff --dry-run=server -f output/deployment.yaml -n staging",
+            "kubectl create deployment web --image=nginx --dry-run=client -o yaml",
             "kubectl get pods -n prod",
             "terraform plan -out=tfplan",
+            "env FOO=bar python3 scripts/validate_framework.py",
             "python3 scripts/validate_framework.py",
             "git commit -m 'update prod guardrail docs and deploy checklist'",
         ]
@@ -139,20 +198,26 @@ class TestGuardrailHook(unittest.TestCase):
     def test_blocks_secret_file_reads_and_env_echo(self) -> None:
         for payload in (
             {"tool_name": "read_file", "tool_input": {"path": ".env"}},
+            {"tool_name": "read_file", "tool_input": {"path": ".env.production"}},
             {"tool_name": "read_file", "tool_input": {"path": "/app/client_secret.json"}},
             {"tool_name": "bash", "tool_input": {"command": "cat .env"}},
+            {"tool_name": "bash", "tool_input": {"command": "cat .env.local"}},
             {"tool_name": "bash", "tool_input": {"command": "echo $GEMINI_API_KEY"}},
+            {"tool_name": "bash", "tool_input": {"command": "printenv GEMINI_API_KEY"}},
+            {"tool_name": "bash", "tool_input": {"command": "printenv"}},
+            {"tool_name": "bash", "tool_input": {"command": "env | grep TOKEN"}},
             {"tool_name": "bash", "tool_input": {"command": "cat certs/server.pem"}},
         ):
             allowed, _ = guardrail_check.evaluate_pre_tool_use(payload, self.POLICY)
             self.assertFalse(allowed, f"Expected secret block for {payload}")
 
-    def test_allows_env_example_read(self) -> None:
-        allowed, reason = guardrail_check.evaluate_pre_tool_use(
-            {"tool_name": "read_file", "tool_input": {"path": ".env.example"}},
-            self.POLICY,
-        )
-        self.assertTrue(allowed, reason)
+    def test_allows_env_template_reads(self) -> None:
+        for path in (".env.example", ".env.sample", ".env.template"):
+            allowed, reason = guardrail_check.evaluate_pre_tool_use(
+                {"tool_name": "read_file", "tool_input": {"path": path}},
+                self.POLICY,
+            )
+            self.assertTrue(allowed, f"Unexpectedly blocked {path}: {reason}")
 
     def test_hook_cli_exits_2_on_deny_and_0_on_allow(self) -> None:
         hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
@@ -179,6 +244,34 @@ class TestGuardrailHook(unittest.TestCase):
             cwd=str(ROOT),
         )
         self.assertEqual(allow_proc.returncode, 0)
+
+    def test_hook_cli_respects_payload_cwd_for_policy(self) -> None:
+        hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_repo = Path(tmp) / "custom"
+            hooks_dir = custom_repo / ".github" / "hooks"
+            hooks_dir.mkdir(parents=True)
+            (hooks_dir / "policy.json").write_text(
+                json.dumps({"system_name": "Custom", "prod_identifiers": ["live_eu"]}),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(hook_script)],
+                input=json.dumps(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(custom_repo),
+                        "tool_name": "bash",
+                        "tool_input": {"command": "bq update live_eu:dataset.tbl"},
+                    }
+                ),
+                text=True,
+                capture_output=True,
+                cwd=str(ROOT),
+            )
+            self.assertEqual(proc.returncode, 2)
+            out = json.loads(proc.stdout)
+            self.assertIn("live_eu", out["permissionDecisionReason"])
 
     def test_post_tool_use_flags_leading_dash_in_agent_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

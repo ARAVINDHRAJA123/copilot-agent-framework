@@ -7,11 +7,11 @@ A second filled-in copy of the template — this one adapted for **generating Ku
 A developer asks the Orchestrator to generate the manifest for a new Deployment. The pipeline:
 
 1. **Analysis** — scopes which Deployment/Service, which namespace, what changed since the last version
-2. **Generation** — runs `kubectl diff --dry-run=server -f` against `dev`/`staging` (server-side dry run; never hand-authors YAML)
+2. **Generation** — runs `kustomize build overlays/<env>` for `dev`/`staging` into `output/` (never hand-authors final YAML)
 3. **CodeReview** — quick check: no prod-cluster context, no secrets embedded in env vars, valid manifest schema
 4. **Deliver** — preliminary manifest handed to the user immediately, marked *preliminary*
 5. **DevelopmentReview** — confirms the output matches exactly what was asked (conformance)
-6. **Testing** — builds an acceptance checklist (resource limits set, liveness/readiness probes present, correct image tag)
+6. **Testing** — runs `kubectl diff --dry-run=server -f` and builds an acceptance checklist (resource limits set, liveness/readiness probes present, correct image tag)
 7. **HALT — human-apply gate** — a human reviews and runs `kubectl apply` themselves against the target cluster
 8. **Deployment** — apply checklist + rollback notes (e.g. `kubectl rollout undo`) prepared for that human step
 9. **RunAudit** — whole-run QA once the human confirms apply
@@ -27,7 +27,7 @@ A developer asks the Orchestrator to generate the manifest for a new Deployment.
 | `{{PLATFORM}}` | Kubernetes (GKE) |
 | `{{ENVIRONMENTS}}` | `dev, staging` |
 | `{{PROD_ENV}}` | `prod` |
-| `{{GENERATION_METHOD}}` | `kubectl diff --dry-run=server -f` |
+| `{{GENERATION_METHOD}}` | `kustomize build overlays/<env>` |
 | `{{LIVE_MODE}}` / `{{OFFLINE_MODE}}` | `live` / `offline` |
 | `{{STANDALONE_TRIGGER}}` | `one-off current pod resource usage/limits lookup` |
 | `{{STANDALONE_AUTH}}` | `K8S_METRICS_API_TOKEN env var` |
@@ -42,7 +42,7 @@ The two examples deliberately differ on every axis that matters when adapting th
 
 | | `config-generator` (Cloud Run) | `k8s-manifest-generator` (this one) |
 |---|---|---|
-| Generation method | `gcloud ... --format=export` (read-export) | `kubectl diff --dry-run=server` (server-side diff) |
+| Generation method | `gcloud ... --format=export` (read-export) | `kustomize build overlays/<env>` (overlay render + server-side diff in Testing) |
 | Artifact shape | Single service YAML | Multi-resource manifest (Deployment + Service) |
 | Apply command | `gcloud run services replace` | `kubectl apply` |
 | Rollback | Redeploy prior revision | `kubectl rollout undo` |

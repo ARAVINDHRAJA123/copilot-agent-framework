@@ -36,6 +36,7 @@ A reusable, **project-agnostic** multi-agent governance framework for **VS Code 
 │   │   ├── human-apply-gate/SKILL.md
 │   │   └── run-audit-rubric/SKILL.md
 │   ├── hooks/                                 # Deterministic runtime safety hooks
+│   │   ├── README.md                          # VS Code & Copilot CLI hook schema guide
 │   │   ├── guardrails.json
 │   │   ├── policy.json
 │   │   └── scripts/guardrail_check.py
@@ -81,12 +82,15 @@ A reusable, **project-agnostic** multi-agent governance framework for **VS Code 
 
 ## Quick start: adapt to your project in one command
 
-1. Create a `framework.config.json` (see [examples/config-generator/framework.config.json](examples/config-generator/framework.config.json)) and run:
+1. Create a `framework.config.json` (see [examples/config-generator/framework.config.json](examples/config-generator/framework.config.json)) and run (non-destructive by default — preserves existing `.github/` workflows, `CODEOWNERS`, and templates; pass `--clean` to reset `.github/`):
    ```bash
    python3 scripts/init_framework.py \
      --config examples/config-generator/framework.config.json \
      --dest /path/to/your-repo
    ```
+   Optional `framework.config.json` blocks:
+   - `"tools_overrides"`: replace default tool allowlists per agent (e.g., `{"Analysis": ["read", "search", "edit", "mcp:bq-mcp"]}` to remove shell `execute` when a read-only MCP server is available).
+   - `"model_tiers"`: opt-in per-agent `model:` frontmatter pins (e.g., fast model for `CodeReview`/`Triage`, reasoning model for `Orchestrator`/`Development`). Omitted by default so agents inherit your active model picker.
 2. Or validate an existing adapted repo at any time:
    ```bash
    python3 scripts/validate_framework.py /path/to/your-repo
@@ -117,7 +121,7 @@ A reusable, **project-agnostic** multi-agent governance framework for **VS Code 
 
 Both worked examples are generated and CI-validated from `framework.config.json` with zero unresolved placeholders:
 - **[examples/config-generator/](examples/config-generator/)** — Google Cloud Run service YAML configs (`gcloud run services describe --format=export`).
-- **[examples/k8s-manifest-generator/](examples/k8s-manifest-generator/)** — GKE Kubernetes Deployment/Service manifests (`kubectl diff --dry-run=server -f`).
+- **[examples/k8s-manifest-generator/](examples/k8s-manifest-generator/)** — GKE Kubernetes Deployment/Service manifests (`kustomize build overlays/<env>` + `kubectl diff --dry-run=server`).
 
 ---
 

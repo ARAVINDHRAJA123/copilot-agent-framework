@@ -14,7 +14,6 @@ Compatible with VS Code (`hook_event_name`, `tool_name`, `tool_input`,
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -78,7 +77,17 @@ SECRET_ENV_PRINT_RE = re.compile(
     r"\b(?:echo|printf|printenv|env|set)\b[^\n]*\$\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*\}?",
     re.I,
 )
-SECRET_EXT_RE = re.compile(r"(?:^|[\s/\"'])[^\s/\"']+\.(?:pem|key|p12|pfx)(?:$|[\s\"'])", re.I)
+SECRET_PRINTENV_NAME_RE = re.compile(
+    r"\bprintenv\b[^\n]*\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*\b",
+    re.I,
+)
+BARE_ENV_DUMP_RE = re.compile(r"^\s*(?:env|printenv)(?:\s+-\S+)*\s*$", re.I)
+SECRET_EXT_RE = re.compile(r"(?:^|[\s/\"'=])[^\s/\"'=]+\.(?:pem|key|p12|pfx)(?=$|[\s\"'])", re.I)
+SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||;|\||\r?\n)")
+INFRA_CLI_RE = re.compile(
+    r"^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:sudo\s+|env\s+)?)(?:gcloud|kubectl|terraform|helm|bq|psql|mysql|aws|az|docker)\b",
+    re.I,
+)
 
 
 def load_policy(base_dir: Optional[Path] = None) -> Dict[str, Any]:
@@ -123,28 +132,36 @@ def _extract_paths(tool_input: Any) -> List[str]:
     return paths
 
 
-def _is_dry_run(cmd: str) -> bool:
-    return bool(re.search(r"--dry-run(?:=(?:server|client|true))?\b", cmd, re.I))
+def _split_shell_segments(cmd: str) -> List[str]:
+    return [seg.strip() for seg in SHELL_SPLIT_RE.split(cmd) if seg.strip()]
+
+
+def _is_dry_run(segment: str) -> bool:
+    """Return True only for an explicit non-mutating --dry-run flag on this segment."""
+    return bool(re.search(r"--dry-run(?:=(?:server|client|true))?(?=$|[\s\"'])", segment, re.I))
 
 
 def _mentions_secret_file(text: str, secret_files: Tuple[str, ...]) -> Optional[str]:
     if not text:
         return None
-    # Allow explicit .env.example templates
-    cleaned = re.sub(r"\.env\.example\b", "", text, flags=re.I)
+    # Allow explicit template files such as .env.example / .env.sample / .env.template
+    cleaned = re.sub(r"\.env\.(?:example|sample|template)\b", "", text, flags=re.I)
     for name in secret_files:
-        if re.search(rf"(?:^|[\s/\"']){re.escape(name)}(?:$|[\s\"'])", cleaned, re.I):
+        if name.lower() == ".env":
+            if re.search(r"(?:^|[\s/\"'=])\.env(?:\.[A-Za-z0-9._-]+)?(?=$|[\s\"'])", cleaned, re.I):
+                return ".env"
+        elif re.search(rf"(?:^|[\s/\"'=]){re.escape(name)}(?=$|[\s\"'])", cleaned, re.I):
             return name
     if SECRET_EXT_RE.search(cleaned):
         return "private key file (*.pem/*.key)"
     return None
 
 
-def _matches_prod_identifier(cmd: str, prod_ids: List[str]) -> Optional[str]:
+def _matches_prod_identifier(segment: str, prod_ids: List[str]) -> Optional[str]:
     for pid in prod_ids:
         if not pid or ("{{" in pid and "}}" in pid):
             continue
-        if re.search(rf"\b{re.escape(pid)}\b", cmd, re.I):
+        if re.search(rf"(?<![A-Za-z0-9]){re.escape(pid)}(?![A-Za-z0-9])", segment, re.I):
             return pid
     return None
 
@@ -181,39 +198,40 @@ def evaluate_pre_tool_use(payload: Dict[str, Any], policy: Optional[Dict[str, An
         if not cmd:
             return True, None
 
-        if SECRET_ENV_PRINT_RE.search(cmd):
-            return False, "Secrets guardrail (#11): printing secret environment variables is blocked."
+        for segment in _split_shell_segments(cmd):
+            if (
+                SECRET_ENV_PRINT_RE.search(segment)
+                or SECRET_PRINTENV_NAME_RE.search(segment)
+                or BARE_ENV_DUMP_RE.search(segment)
+            ):
+                return False, "Secrets guardrail (#11): printing or dumping secret environment variables is blocked."
 
-        hit = _mentions_secret_file(cmd, secret_files)
-        if hit:
-            return False, f"Secrets guardrail (#11): referencing protected secret file '{hit}' in shell commands is blocked."
+            hit = _mentions_secret_file(segment, secret_files)
+            if hit:
+                return False, f"Secrets guardrail (#11): referencing protected secret file '{hit}' in shell commands is blocked."
 
-        # Check mutating apply/deploy commands (allow explicit --dry-run on kubectl/helm)
-        for pattern, reason in MUTATING_APPLY_PATTERNS:
-            if pattern.search(cmd):
-                if "kubectl" in pattern.pattern and _is_dry_run(cmd):
-                    continue
-                if "helm" in pattern.pattern and _is_dry_run(cmd):
-                    continue
-                prod_hit = _matches_prod_identifier(cmd, prod_ids)
-                if prod_hit:
-                    return False, f"Production safety (#1): mutating command targeting '{prod_hit}' is blocked. {reason}"
-                return False, reason
+            # Check mutating apply/deploy commands (allow explicit --dry-run on kubectl/helm only on the same segment)
+            for pattern, reason in MUTATING_APPLY_PATTERNS:
+                if pattern.search(segment):
+                    if "kubectl" in pattern.pattern and _is_dry_run(segment):
+                        continue
+                    if "helm" in pattern.pattern and _is_dry_run(segment):
+                        continue
+                    prod_hit = _matches_prod_identifier(segment, prod_ids)
+                    if prod_hit:
+                        return False, f"Production safety (#1): mutating command targeting '{prod_hit}' is blocked. {reason}"
+                    return False, reason
 
-        # Also block mutating infra/cloud/DB CLI calls targeting prod explicitly
-        infra_cli_re = re.compile(
-            r"^\s*(?:gcloud|kubectl|terraform|helm|bq|psql|mysql|aws|az|docker)\b|\|\s*(?:gcloud|kubectl|terraform|helm|bq)\b",
-            re.I,
-        )
-        prod_hit = _matches_prod_identifier(cmd, prod_ids)
-        if prod_hit and infra_cli_re.search(cmd) and re.search(
-            r"\b(create|update|delete|patch|replace|set|deploy|apply|destroy|write)\b", cmd, re.I
-        ):
-            if not _is_dry_run(cmd):
-                return (
-                    False,
-                    f"Production safety (#1): mutating operation mentioning '{prod_hit}' is blocked; prod is strictly read-only.",
-                )
+            # Also block mutating infra/cloud/DB CLI calls targeting prod explicitly
+            prod_hit = _matches_prod_identifier(segment, prod_ids)
+            if prod_hit and INFRA_CLI_RE.search(segment) and re.search(
+                r"\b(create|update|delete|patch|replace|set|deploy|apply|destroy|write)\b", segment, re.I
+            ):
+                if not _is_dry_run(segment):
+                    return (
+                        False,
+                        f"Production safety (#1): mutating operation mentioning '{prod_hit}' is blocked; prod is strictly read-only.",
+                    )
 
     return True, None
 
@@ -231,10 +249,15 @@ def evaluate_post_tool_use(payload: Dict[str, Any]) -> Optional[str]:
         except ValueError:
             pass
 
+    cwd_raw = payload.get("cwd")
+    base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+
     for raw_path in _extract_paths(tool_input):
         norm = raw_path.replace("\\", "/")
         if ".github/agent-outputs/" in norm and norm.endswith(".md"):
             p = Path(raw_path)
+            if not p.is_absolute() and base_dir is not None:
+                p = base_dir / p
             if p.is_file():
                 try:
                     first_line = p.read_text(encoding="utf-8", errors="ignore").lstrip().splitlines()[0]
@@ -275,7 +298,9 @@ def main() -> int:
     lowered = event_name.lower()
 
     if lowered == "pretooluse":
-        policy = load_policy()
+        cwd_raw = payload.get("cwd")
+        base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+        policy = load_policy(base_dir)
         allowed, reason = evaluate_pre_tool_use(payload, policy)
         if not allowed:
             print(json.dumps(_deny_response(event_name, reason or "Blocked by framework policy.")))
