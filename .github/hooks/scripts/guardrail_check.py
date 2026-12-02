@@ -8,12 +8,14 @@ Enforces core Operating Contract invariants outside the LLM prompt:
 
 Supported harnesses (auto-detected from stdin JSON payload):
 - VS Code GitHub Copilot (`PreToolUse`, `PostToolUse`, `tool_name`, `tool_input`)
-- GitHub Copilot CLI (`preToolUse`, `postToolUse`, `toolName`, `toolArgs`)
+- GitHub Copilot CLI (`PreToolUse` with `tool_name`/`tool_input` and no `transcript_path`, or
+  `preToolUse` with `toolName`/`toolArgs`)
 - Claude Code (`PreToolUse`, `PostToolUse`, `tool_name`, `tool_input`, `CLAUDE_PROJECT_DIR`)
 - Cursor IDE & CLI (`preToolUse`, `postToolUse`, `beforeShellExecution`, `beforeReadFile`,
   `beforeTabFileRead`, `afterFileEdit`, `cursor_version`, `workspace_roots`)
 
-Fails closed (exit 2 + JSON deny + stderr reason) on policy violations.
+Fails closed on policy violations: JSON deny + stderr reason + exit 2. GitHub Copilot CLI only
+shows the reason from exit-0 JSON, so for it the deny exits 0.
 """
 
 from __future__ import annotations
@@ -515,6 +517,22 @@ def evaluate_post_tool_use(payload: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def is_copilot_cli_payload(payload: Dict[str, Any]) -> bool:
+    """GitHub Copilot CLI sends Claude-shaped payloads but, unlike Claude Code, no `transcript_path`.
+
+    Copilot CLI drops stdout on exit 2 and shows only "hook exited with code 2", so for it a deny is
+    exit 0 plus the top-level `permissionDecision` JSON, which it shows with the reason. Misdetection
+    in either direction still blocks: Claude Code honours the same JSON on exit 0, Copilot denies on exit 2.
+    """
+    if "transcript_path" in payload or "transcriptPath" in payload:
+        return False
+    return "timestamp" in payload or "toolName" in payload or "toolArgs" in payload
+
+
+def _deny_exit_code(payload: Dict[str, Any], is_cursor: bool) -> int:
+    return 0 if not is_cursor and is_copilot_cli_payload(payload) else 2
+
+
 def _allow_response(is_cursor: bool) -> Dict[str, Any]:
     if is_cursor:
         return {"permission": "allow"}
@@ -580,7 +598,7 @@ def main() -> int:
             final_reason = reason or "Blocked by framework policy."
             print(json.dumps(_deny_response(event_name, final_reason, is_cursor=cursor_mode)))
             print(final_reason, file=sys.stderr)
-            return 2
+            return _deny_exit_code(payload, cursor_mode)
         print(json.dumps(_allow_response(cursor_mode)))
         return 0
 
