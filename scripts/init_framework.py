@@ -400,11 +400,11 @@ def _merge_claude_settings(settings_path: Path) -> None:
     cmd = 'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guardrail_check.py"'
     desired = {
         "PreToolUse": {
-            "matcher": "Bash|Read|Edit|Write",
+            "matcher": "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob",
             "hooks": [{"type": "command", "command": cmd, "timeout": 10}],
         },
         "PostToolUse": {
-            "matcher": "Edit|Write",
+            "matcher": "Edit|MultiEdit|Write|NotebookEdit",
             "hooks": [{"type": "command", "command": cmd, "timeout": 10}],
         },
     }

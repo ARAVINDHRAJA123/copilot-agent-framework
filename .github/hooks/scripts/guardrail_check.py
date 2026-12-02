@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -62,49 +63,91 @@ CURSOR_POST_EVENTS = {
     "aftertabfileedit",
 }
 
-# Mutating deployment / apply commands barred by Human-Apply Gate (#3)
-MUTATING_APPLY_PATTERNS = (
-    (
-        re.compile(r"\bgcloud\s+run\s+(?:deploy|services\s+replace|services\s+delete|services\s+update)\b", re.I),
-        "Human-apply gate (#3): agents prepare Cloud Run artifacts; humans run live deploy/replace commands.",
-    ),
-    (
-        re.compile(r"\bkubectl\s+(?:apply|delete|patch|scale|rollout\s+undo|rollout\s+restart|replace|create)\b", re.I),
-        "Human-apply gate (#3): agents may run read-only `kubectl diff --dry-run=server`; humans apply live cluster changes.",
-    ),
-    (
-        re.compile(r"\bterraform\s+(?:apply|destroy)\b", re.I),
-        "Human-apply gate (#3): agents may run `terraform plan`; humans execute `terraform apply`/`destroy`.",
-    ),
-    (
-        re.compile(r"\bhelm\s+(?:install|upgrade|uninstall|rollback)\b", re.I),
-        "Human-apply gate (#3): agents prepare Helm artifacts/dry-runs; humans execute live Helm mutations.",
-    ),
-    (
-        re.compile(r"\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b)", re.I),
-        "Source-of-truth safety (#5): force-pushing is blocked by framework policy.",
-    ),
-    (
-        re.compile(r"\brm\s+-[^\n]*r[^\n]*f[^\n]*\s+(?:/|~/?(?:\s|$))", re.I),
-        "Destructive root/home deletion is blocked by framework policy.",
-    ),
-)
-
 SECRET_ENV_PRINT_RE = re.compile(
-    r"\b(?:echo|printf|printenv|env|set)\b[^\n]*\$\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*\}?",
+    r"\b(?:echo|printf|printenv|env|set|write-output|write-host)\b[^\n]*\$(?:env:)?\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*\}?",
     re.I,
 )
 SECRET_PRINTENV_NAME_RE = re.compile(
     r"\bprintenv\b[^\n]*\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*\b",
     re.I,
 )
-BARE_ENV_DUMP_RE = re.compile(r"^\s*(?:env|printenv)(?:\s+-\S+)*\s*$", re.I)
-SECRET_EXT_RE = re.compile(r"(?:^|[\s/\"'=])[^\s/\"'=]+\.(?:pem|key|p12|pfx)(?=$|[\s\"'])", re.I)
-SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||;|\||\r?\n)")
-INFRA_CLI_RE = re.compile(
-    r"^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:sudo\s+|env\s+)?)(?:gcloud|kubectl|terraform|helm|bq|psql|mysql|aws|az|docker)\b",
+BARE_ENV_DUMP_RE = re.compile(
+    r"^\s*(?:(?:env|printenv)(?:\s+-\S+)*|set|export(?:\s+-p)?|declare\s+-[A-Za-z]*[px][A-Za-z]*"
+    r"|typeset(?:\s+-\S+)*|compgen\s+-[ev])\s*$",
     re.I,
 )
+ENV_DUMP_ANYWHERE_RE = re.compile(
+    r"/proc/[^/\s]+/environ\b|\b(?:gci|ls|dir|get-childitem|get-item)\s+env:", re.I
+)
+_SECRET_BOUNDARY = r"[\s/\\\"'=*]"
+SECRET_EXT_RE = re.compile(
+    rf"(?:^|{_SECRET_BOUNDARY})[^\s/\\\"'=]+\.(?:pem|key|p12|pfx)(?=$|[\s\"'])", re.I
+)
+# Quote-unaware on purpose: splitting inside a `bash -c "a; b"` string is the conservative choice.
+# `&` (background) and `$(`/backticks/parens start new commands too.
+SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||\|&|;|\||&|\r?\n|\$\(|`|\(|\))")
+
+INFRA_TOOLS = frozenset(
+    {
+        "gcloud", "gsutil", "kubectl", "terraform", "helm", "bq", "psql", "mysql",
+        "aws", "az", "docker", "sqlcmd", "mongosh", "mongo", "redis-cli", "cqlsh",
+    }
+)
+INFRA_MUTATING_VERB_RE = re.compile(
+    r"\b(create|update|delete|patch|replace|set|deploy|apply|destroy|write|rm|rb|mb|drop|truncate|insert"
+    r"|merge|alter|grant|revoke|mv|cp|sync|load|import|restore|remove|purge|put|upsert|rename|scale"
+    r"|restart|stop|kill|del|flushall|flushdb)\b",
+    re.I,
+)
+
+# (tool, mutating subcommand sequences, reason, --dry-run exempts)
+MUTATING_SUBCOMMANDS: Tuple[Tuple[str, Tuple[Tuple[str, ...], ...], str, bool], ...] = (
+    (
+        "gcloud",
+        (
+            ("run", "deploy"),
+            ("run", "services", "replace"),
+            ("run", "services", "delete"),
+            ("run", "services", "update"),
+            ("run", "services", "update-traffic"),
+            ("run", "jobs", "deploy"),
+            ("run", "jobs", "delete"),
+            ("run", "jobs", "update"),
+            ("run", "jobs", "execute"),
+        ),
+        "Human-apply gate (#3): agents prepare Cloud Run artifacts; humans run live deploy/replace commands.",
+        False,
+    ),
+    (
+        "kubectl",
+        (
+            ("apply",), ("delete",), ("patch",), ("scale",), ("replace",), ("create",), ("edit",),
+            ("set",), ("label",), ("annotate",), ("drain",), ("cordon",), ("uncordon",), ("taint",),
+            ("autoscale",), ("expose",), ("run",), ("rollout", "undo"), ("rollout", "restart"),
+        ),
+        "Human-apply gate (#3): agents may run read-only `kubectl diff --dry-run=server`; humans apply live cluster changes.",
+        True,
+    ),
+    (
+        "terraform",
+        (
+            ("apply",), ("destroy",), ("import",), ("taint",), ("untaint",),
+            ("state", "rm"), ("state", "mv"), ("state", "push"),
+        ),
+        "Human-apply gate (#3): agents may run `terraform plan`; humans execute `terraform apply`/`destroy`.",
+        False,
+    ),
+    (
+        "helm",
+        (("install",), ("upgrade",), ("uninstall",), ("delete",), ("rollback",)),
+        "Human-apply gate (#3): agents prepare Helm artifacts/dry-runs; humans execute live Helm mutations.",
+        True,
+    ),
+)
+_GCLOUD_RELEASE_TRACKS = {"alpha", "beta"}
+_RECURSE_AFTER = {"-c", "-lc", "-ic", "-xc", "eval", "-command", "-encodedcommand"}
+FORCE_PUSH_REASON = "Source-of-truth safety (#5): force-pushing is blocked by framework policy."
+RM_ROOT_REASON = "Destructive root/home deletion is blocked by framework policy."
 
 
 def _resolve_base_dir(payload: Dict[str, Any]) -> Optional[Path]:
@@ -180,7 +223,7 @@ def _extract_command(tool_input: Any, payload: Optional[Dict[str, Any]] = None) 
 def _extract_paths(tool_input: Any, payload: Optional[Dict[str, Any]] = None) -> List[str]:
     paths: List[str] = []
     if isinstance(tool_input, dict):
-        for key in ("path", "Path", "filePath", "file_path", "target", "filename", "TargetFile"):
+        for key in ("path", "Path", "filePath", "file_path", "notebook_path", "glob", "target", "filename", "TargetFile"):
             val = tool_input.get(key)
             if isinstance(val, str) and val.strip():
                 paths.append(val.strip())
@@ -205,9 +248,165 @@ def _split_shell_segments(cmd: str) -> List[str]:
     return [seg.strip() for seg in SHELL_SPLIT_RE.split(cmd) if seg.strip()]
 
 
-def _is_dry_run(segment: str) -> bool:
-    """Return True only for an explicit non-mutating --dry-run flag on this segment."""
-    return bool(re.search(r"--dry-run(?:=(?:server|client|true))?(?=$|[\s\"'])", segment, re.I))
+def _tokens(segment: str) -> List[str]:
+    """Shell-like tokens with quotes removed; drops a trailing `# comment`."""
+    try:
+        lex = shlex.shlex(segment, posix=True)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        raw = list(lex)
+    except ValueError:
+        raw = segment.replace('"', " ").replace("'", " ").split()
+    out: List[str] = []
+    for tok in raw:
+        if tok.startswith("#"):
+            break
+        out.append(tok)
+    return out
+
+
+def _tool_name(token: str) -> str:
+    name = token.lstrip("{!").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _is_dry_run(tokens: List[str]) -> bool:
+    """True only for an explicit non-mutating dry-run flag outside any comment."""
+    for tok in tokens:
+        low = tok.lower()
+        if low in ("--dry-run", "--dry-run=server", "--dry-run=client", "--dry-run=true"):
+            return True
+        if low in ("--dry_run", "--dry_run=true"):
+            return True
+    return False
+
+
+def _subcommand_words(tokens: List[str], start: int, known_first: set) -> List[str]:
+    """Positional words after tokens[start], skipping global flags and their probable values."""
+    words: List[str] = []
+    maybe_value = False
+    for tok in tokens[start + 1 :]:
+        if tok.startswith("-"):
+            maybe_value = "=" not in tok
+            continue
+        low = tok.lower()
+        if not words and maybe_value and low not in known_first:
+            maybe_value = False
+            continue
+        maybe_value = False
+        words.append(low)
+    return words
+
+
+def _check_mutating_subcommands(tokens: List[str]) -> Optional[str]:
+    for tool, sequences, reason, dry_ok in MUTATING_SUBCOMMANDS:
+        known_first = {seq[0] for seq in sequences} | {"get", "describe", "diff", "logs", "plan", "list", "template", "show", "version", "config", "auth"}
+        for idx, tok in enumerate(tokens):
+            if _tool_name(tok) != tool:
+                continue
+            words = _subcommand_words(tokens, idx, known_first)
+            if tool == "gcloud":
+                while words and words[0] in _GCLOUD_RELEASE_TRACKS:
+                    words = words[1:]
+            for seq in sequences:
+                # Multi-word groups may have flag values in between (`gcloud run --region us deploy`).
+                window = iter(words[: len(seq) + 2]) if len(seq) > 1 else iter(words[:1])
+                if words and words[0] == seq[0] and all(w in window for w in seq):
+                    if dry_ok and _is_dry_run(tokens):
+                        break
+                    return reason
+    return None
+
+
+def _check_force_push(tokens: List[str]) -> Optional[str]:
+    for idx, tok in enumerate(tokens):
+        if _tool_name(tok) != "git":
+            continue
+        rest = tokens[idx + 1 :]
+        positional = [t for t in rest if not t.startswith("-")]
+        if "push" not in positional:
+            continue
+        after = rest[rest.index("push") + 1 :]
+        for t in after:
+            low = t.lower()
+            if low.startswith("--force") or low == "--mirror":
+                return FORCE_PUSH_REASON
+            if re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", t):
+                return FORCE_PUSH_REASON
+            if t.startswith("+"):
+                return FORCE_PUSH_REASON
+    return None
+
+
+_DANGEROUS_RM_TARGET_RE = re.compile(
+    r"^(?:/|/[^/]+|~|~/?|\$HOME|\$\{HOME\}|\.|\.\.|[A-Za-z]:[\\/]?)$"
+)
+
+
+def _check_rm_root(tokens: List[str]) -> Optional[str]:
+    for idx, tok in enumerate(tokens):
+        if _tool_name(tok) != "rm":
+            continue
+        rest = tokens[idx + 1 :]
+        if "--no-preserve-root" in rest:
+            return RM_ROOT_REASON
+        recursive = any(
+            t in ("--recursive",) or (re.fullmatch(r"-[A-Za-z]+", t) and re.search(r"[rR]", t)) for t in rest
+        )
+        if not recursive:
+            continue
+        for t in rest:
+            if t.startswith("-"):
+                continue
+            norm = t
+            while len(norm) > 1 and (norm.endswith("/*") or norm.endswith("/") or norm.endswith("*")):
+                norm = norm[:-2] if norm.endswith("/*") else norm[:-1]
+            if norm in ("", "*") or _DANGEROUS_RM_TARGET_RE.match(norm):
+                return RM_ROOT_REASON
+    return None
+
+
+def _evaluate_shell(cmd: str, prod_ids: List[str], secret_files: Tuple[str, ...], depth: int = 0) -> Optional[str]:
+    if depth > 3:
+        return None
+    for segment in _split_shell_segments(cmd):
+        if (
+            SECRET_ENV_PRINT_RE.search(segment)
+            or SECRET_PRINTENV_NAME_RE.search(segment)
+            or BARE_ENV_DUMP_RE.search(segment)
+            or ENV_DUMP_ANYWHERE_RE.search(segment)
+        ):
+            return "Secrets guardrail (#11): printing or dumping secret environment variables is blocked."
+
+        hit = _mentions_secret_file(segment, secret_files)
+        if hit:
+            return f"Secrets guardrail (#11): referencing protected secret file '{hit}' in shell commands is blocked."
+
+        tokens = _tokens(segment)
+        prod_hit = _matches_prod_identifier(" ".join(tokens), prod_ids)
+
+        reason = _check_mutating_subcommands(tokens) or _check_force_push(tokens) or _check_rm_root(tokens)
+        if reason:
+            if prod_hit:
+                return f"Production safety (#1): mutating command targeting '{prod_hit}' is blocked. {reason}"
+            return reason
+
+        # Any mutating infra/cloud/DB CLI call that mentions prod is blocked, wherever the tool sits
+        # (after `time`, `xargs`, `nohup`, env assignments, ...).
+        if prod_hit and any(_tool_name(t) in INFRA_TOOLS for t in tokens):
+            if INFRA_MUTATING_VERB_RE.search(" ".join(tokens)) and not _is_dry_run(tokens):
+                return (
+                    f"Production safety (#1): mutating operation mentioning '{prod_hit}' is blocked; "
+                    "prod is strictly read-only."
+                )
+
+        # Re-check command strings handed to another shell (`bash -c "..."`, `eval "..."`).
+        for prev, tok in zip(tokens, tokens[1:]):
+            if prev.lower() in _RECURSE_AFTER:
+                nested = _evaluate_shell(tok, prod_ids, secret_files, depth + 1)
+                if nested:
+                    return nested
+    return None
 
 
 def _mentions_secret_file(text: str, secret_files: Tuple[str, ...]) -> Optional[str]:
@@ -217,9 +416,9 @@ def _mentions_secret_file(text: str, secret_files: Tuple[str, ...]) -> Optional[
     cleaned = re.sub(r"\.env\.(?:example|sample|template)\b", "", text, flags=re.I)
     for name in secret_files:
         if name.lower() == ".env":
-            if re.search(r"(?:^|[\s/\"'=])\.env(?:\.[A-Za-z0-9._-]+)?(?=$|[\s\"'])", cleaned, re.I):
+            if re.search(rf"(?:^|{_SECRET_BOUNDARY})\.env(?:\.[A-Za-z0-9._-]+)?(?=$|[\s\"'])", cleaned, re.I):
                 return ".env"
-        elif re.search(rf"(?:^|[\s/\"'=]){re.escape(name)}(?=$|[\s\"'])", cleaned, re.I):
+        elif re.search(rf"(?:^|{_SECRET_BOUNDARY}){re.escape(name)}(?=$|[\s\"'])", cleaned, re.I):
             return name
     if SECRET_EXT_RE.search(cleaned):
         return "private key file (*.pem/*.key)"
@@ -275,40 +474,9 @@ def evaluate_pre_tool_use(payload: Dict[str, Any], policy: Optional[Dict[str, An
                 return False, f"Secrets guardrail (#11): direct access to protected secret file '{hit}' is blocked."
 
     if is_shell and cmd:
-        for segment in _split_shell_segments(cmd):
-            if (
-                SECRET_ENV_PRINT_RE.search(segment)
-                or SECRET_PRINTENV_NAME_RE.search(segment)
-                or BARE_ENV_DUMP_RE.search(segment)
-            ):
-                return False, "Secrets guardrail (#11): printing or dumping secret environment variables is blocked."
-
-            hit = _mentions_secret_file(segment, secret_files)
-            if hit:
-                return False, f"Secrets guardrail (#11): referencing protected secret file '{hit}' in shell commands is blocked."
-
-            # Check mutating apply/deploy commands (allow explicit --dry-run on kubectl/helm only on the same segment)
-            for pattern, reason in MUTATING_APPLY_PATTERNS:
-                if pattern.search(segment):
-                    if "kubectl" in pattern.pattern and _is_dry_run(segment):
-                        continue
-                    if "helm" in pattern.pattern and _is_dry_run(segment):
-                        continue
-                    prod_hit = _matches_prod_identifier(segment, prod_ids)
-                    if prod_hit:
-                        return False, f"Production safety (#1): mutating command targeting '{prod_hit}' is blocked. {reason}"
-                    return False, reason
-
-            # Also block mutating infra/cloud/DB CLI calls targeting prod explicitly
-            prod_hit = _matches_prod_identifier(segment, prod_ids)
-            if prod_hit and INFRA_CLI_RE.search(segment) and re.search(
-                r"\b(create|update|delete|patch|replace|set|deploy|apply|destroy|write)\b", segment, re.I
-            ):
-                if not _is_dry_run(segment):
-                    return (
-                        False,
-                        f"Production safety (#1): mutating operation mentioning '{prod_hit}' is blocked; prod is strictly read-only.",
-                    )
+        reason = _evaluate_shell(cmd, prod_ids, secret_files)
+        if reason:
+            return False, reason
 
     return True, None
 
