@@ -115,7 +115,7 @@ A reusable, **project-agnostic, multi-IDE** multi-agent governance framework com
 | `copilot` (default) | `AGENTS.md` + `.github/copilot-instructions.md` | `.github/instructions/*.instructions.md` | `.github/agents/*.agent.md` | `.github/skills/` | `.github/hooks/guardrails.json` |
 | `claude` | `AGENTS.md` + `CLAUDE.md` | `.claude/rules/*.md` (`paths:`) | `.claude/agents/*.md` (`tools`, `disallowedTools`, `skills`) | `.claude/skills/` | `.claude/settings.json` (merged) |
 | `cursor` | `AGENTS.md` + `.cursor/rules/operating-contract.mdc` | `.cursor/rules/*.mdc` (`globs:`) | `.cursor/agents/*.md` (`readonly: true` on non-writing agents) | `.cursor/skills/` | `.cursor/hooks.json` (`version: 1`, `failClosed: true`, merged) |
-| `codex` | `AGENTS.md` (< 8 KB budget) | — | `AGENTS.md` triggers | `.agents/skills/` | — |
+| `codex` | `AGENTS.md` (Codex reads up to 32 KiB across all AGENTS.md files) | — | `AGENTS.md` triggers | `.agents/skills/` | — |
 
 ### Placeholder reference
 | Placeholder | Used by | Example |

@@ -83,7 +83,11 @@ ENV_DUMP_ANYWHERE_RE = re.compile(
 )
 _SECRET_BOUNDARY = r"[\s/\\\"'=*]"
 SECRET_EXT_RE = re.compile(
-    rf"(?:^|{_SECRET_BOUNDARY})[^\s/\\\"'=]+\.(?:pem|key|p12|pfx)(?=$|[\s\"'])", re.I
+    rf"(?:^|{_SECRET_BOUNDARY})[^\s/\\\"'=]+\.(?:pem|key|p12|pfx|ppk)(?=$|[\s\"'])", re.I
+)
+# SSH private keys have no extension (`~/.ssh/id_ed25519`); their `.pub` halves stay readable.
+SSH_PRIVATE_KEY_RE = re.compile(
+    rf"(?:^|{_SECRET_BOUNDARY})id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?=$|[\s\"'])", re.I
 )
 # Quote-unaware on purpose: splitting inside a `bash -c "a; b"` string is the conservative choice.
 # `&` (background) and `$(`/backticks/parens start new commands too.
@@ -149,6 +153,7 @@ MUTATING_SUBCOMMANDS: Tuple[Tuple[str, Tuple[Tuple[str, ...], ...], str, bool], 
 _GCLOUD_RELEASE_TRACKS = {"alpha", "beta"}
 _RECURSE_AFTER = {"-c", "-lc", "-ic", "-xc", "eval", "-command", "-encodedcommand"}
 FORCE_PUSH_REASON = "Source-of-truth safety (#5): force-pushing is blocked by framework policy."
+BRANCH_DELETE_REASON = "Source-of-truth safety (#5): deleting remote branches with `git push` is blocked; a human deletes branches."
 RM_ROOT_REASON = "Destructive root/home deletion is blocked by framework policy."
 
 
@@ -337,6 +342,8 @@ def _check_force_push(tokens: List[str]) -> Optional[str]:
                 return FORCE_PUSH_REASON
             if t.startswith("+"):
                 return FORCE_PUSH_REASON
+            if low in ("--delete", "-d", "--prune") or (t.startswith(":") and len(t) > 1):
+                return BRANCH_DELETE_REASON
     return None
 
 
@@ -424,6 +431,8 @@ def _mentions_secret_file(text: str, secret_files: Tuple[str, ...]) -> Optional[
             return name
     if SECRET_EXT_RE.search(cleaned):
         return "private key file (*.pem/*.key)"
+    if SSH_PRIVATE_KEY_RE.search(cleaned):
+        return "SSH private key (id_*)"
     return None
 
 
