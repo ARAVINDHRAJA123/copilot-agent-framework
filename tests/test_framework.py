@@ -418,8 +418,29 @@ class TestGuardrailHook(unittest.TestCase):
             capture_output=True,
             cwd=str(ROOT),
         )
-        self.assertEqual(cli_deny.returncode, 2)
+        # Copilot CLI ignores stdout on exit 2, so it gets exit 0 + top-level decision with the reason
+        self.assertEqual(cli_deny.returncode, 0)
         self.assertEqual(json.loads(cli_deny.stdout)["permissionDecision"], "deny")
+
+        # Copilot CLI with PascalCase events sends Claude-shaped payloads, minus transcript_path
+        for extra, code in (
+            ({"timestamp": "2026-12-02T09:10:58.577Z"}, 0),
+            ({"transcript_path": "/tmp/t.jsonl", "permission_mode": "default"}, 2),
+        ):
+            proc = subprocess.run(
+                [sys.executable, str(hook_script)],
+                input=json.dumps(
+                    {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cat .env"}, **extra}
+                ),
+                text=True,
+                capture_output=True,
+                cwd=str(ROOT),
+            )
+            self.assertEqual(proc.returncode, code, extra)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertTrue(out["permissionDecisionReason"])
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
         # 3. Cursor preToolUse & beforeShellExecution & beforeReadFile (MUST emit permission: allow/deny)
         cursor_allow = subprocess.run(
