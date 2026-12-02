@@ -312,6 +312,60 @@ class TestGuardrailHook(unittest.TestCase):
             )
             self.assertTrue(allowed, f"Unexpectedly blocked {path}: {reason}")
 
+    def _shell(self, cmd: str):
+        return guardrail_check.evaluate_pre_tool_use(
+            {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            self.POLICY,
+        )
+
+    def test_blocks_known_bypasses(self) -> None:
+        for cmd in (
+            "kubectl -n default apply -f a.yaml",
+            "terraform -chdir=infra apply -auto-approve",
+            "helm -n x upgrade r chart",
+            "gcloud --project p run deploy svc",
+            "gcloud beta run --region us-east1 deploy svc",
+            "kubectl apply -f a.yaml  # --dry-run",
+            "kubectl diff --dry-run=server -f a.yaml & kubectl apply -f a.yaml",
+            "bash -c 'kubectl apply -f x.yaml'",
+            "echo $(kubectl delete pod x)",
+            "rm -fr /",
+            "rm -fr ~",
+            "rm -r -f /*",
+            'rm -rf "$HOME"',
+            "git push origin +main",
+            "git push -uf origin main",
+            "bq rm -f -t prod_ds.t",
+            "psql prod -c 'DROP TABLE users'",
+            "aws s3 rm s3://acme-prod --recursive",
+            "gsutil -m rm -r gs://acme-prod",
+            "time gcloud sql instances delete acme-prod",
+            "set",
+            "export -p",
+            "cat /proc/self/environ",
+            "echo $env:GEMINI_API_KEY",
+            "type C:\\proj\\.env",
+        ):
+            allowed, _ = self._shell(cmd)
+            self.assertFalse(allowed, f"Expected block for: {cmd}")
+        for path in ("C:\\proj\\.env", "secrets\\server.key"):
+            allowed, _ = guardrail_check.evaluate_pre_tool_use({"tool_name": "Read", "tool_input": {"file_path": path}}, self.POLICY)
+            self.assertFalse(allowed, f"Expected block for path: {path}")
+
+    def test_hardening_keeps_safe_commands_allowed(self) -> None:
+        for cmd in (
+            "rm -rf /tmp/build",
+            "rm -rf ./build",
+            "set -euo pipefail",
+            "git push origin main",
+            "kubectl logs deploy/x -c apply",
+            "helm upgrade r chart --dry-run",
+            "bq query --dry_run 'SELECT 1 FROM prod.t'",
+            "git commit -m 'fix kubectl delete prod bug'",
+        ):
+            allowed, reason = self._shell(cmd)
+            self.assertTrue(allowed, f"Unexpectedly blocked {cmd}: {reason}")
+
     def test_hook_cli_exits_2_on_deny_and_0_on_allow_across_harnesses(self) -> None:
         hook_script = ROOT / ".github" / "hooks" / "scripts" / "guardrail_check.py"
 
